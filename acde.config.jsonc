@@ -4,12 +4,123 @@
   // acde:* modules (import { fs } from 'acde:fs'), granted by capabilities. For editor types write
   // /// <reference types="@acde/api/app" /> (the app modules; shell modules are only for desktops and their own apps).
   "type": "app",
-  "id": "my-app",
-  "label": "My App",
-  // icon: a freedesktop icon name (application-x-executable, accessories-calculator …) or an .svg / .png in the project (like "icon.svg"),
-  // copied into the package at build time.
-  "icon": "application-x-executable",
-  "entry": "index.html",
+  "id": "dumbassets",
+  "label": "DumbAssets",
+  // icon: the project's own SVG, copied into the package at build time.
+  "icon": "upstream/public/assets/dumbassets.svg",
+  // The Express backend renders the pages (entry "/"), so every page and its
+  // static files come from the same origin as the API.
+  "entry": "/",
+  "size": [1280, 800],
+  // The runtime loads ES modules only from files inside the package, not from
+  // HTTP. Point public at the upstream frontend so script.js, managers/ and
+  // src/services/ are real package files (the backend also serves them, which
+  // keeps the same paths working in a plain browser).
+  "public": "upstream/public",
+  "backend": {
+    "entry": "upstream/server.js",
+    "port": 3000,
+    // DumbAssets reads these from disk at runtime (static files, the frontend
+    // ES modules it serves, and its package.json). They are copied next to the
+    // bundled backend, so __dirname-relative paths keep working.
+    "files": [
+      "upstream/public",
+      "upstream/src/services",
+      "upstream/package.json"
+    ]
+  },
+  // Callable by 总管. They cover asset/component creation, photo upload and
+  // search/tagging; the page handlers live in upstream/public/actions.js.
+  "actions": [
+    {
+      "name": "search_assets",
+      "description": "搜索资产。query 匹配名称、厂商、型号、序列号、描述和标签；tag 精确匹配一个标签。返回 { count, assets }，每项含 id、name、modelNumber、serialNumber、tags、photoPaths。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": { "type": "string", "description": "自由文本，可留空" },
+          "tag": { "type": "string", "description": "可选，按标签精确筛选" }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": true, "toolRisk": "readOnly" }
+    },
+    {
+      "name": "get_asset",
+      "description": "按资产 id 读取完整资产和它的组件列表。返回 { asset, components }。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "description": "资产 id，例如 6033628867" }
+        },
+        "required": ["assetId"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": true, "toolRisk": "readOnly" }
+    },
+    {
+      "name": "create_asset",
+      "description": "新建一个资产。name 必填，其余可选。返回创建后的资产对象（含 id）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "资产名称" },
+          "manufacturer": { "type": "string", "description": "厂商" },
+          "modelNumber": { "type": "string", "description": "型号" },
+          "serialNumber": { "type": "string", "description": "序列号" },
+          "price": { "type": "number", "description": "价格" },
+          "description": { "type": "string", "description": "备注" },
+          "tags": { "type": "array", "items": { "type": "string" }, "description": "标签列表" }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_component",
+      "description": "给资产添加一个组件（子资产）。assetId 和 name 必填。返回创建后的组件对象（含 id 和 parentId）。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "description": "父资产 id" },
+          "name": { "type": "string", "description": "组件名称" },
+          "manufacturer": { "type": "string", "description": "厂商" },
+          "modelNumber": { "type": "string", "description": "型号" },
+          "serialNumber": { "type": "string", "description": "序列号" },
+          "price": { "type": "number", "description": "价格" }
+        },
+        "required": ["assetId", "name"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "add_tag",
+      "description": "给资产加一个标签；标签已存在时不重复添加。返回 { id, tags }。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "description": "资产 id" },
+          "tag": { "type": "string", "description": "要添加的标签" }
+        },
+        "required": ["assetId", "tag"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "attach_photo",
+      "description": "从 http(s) 图片地址下载一张照片，存入应用并挂到资产上。返回 { assetId, path, fileInfo }。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "description": "资产 id" },
+          "url": { "type": "string", "description": "图片的 http(s) 地址" },
+          "filename": { "type": "string", "description": "可选文件名" }
+        },
+        "required": ["assetId", "url"],
+        "additionalProperties": false
+      }
+    }
+  ],
   // capabilities: the system features the app uses. "fs": true gives the app's private folder and the folders the user
   // picks for it; name public places in fs.roots, and declaring one is what gives the app access to it:
   // "fs": { "roots": ["documents"] }
@@ -20,7 +131,7 @@
   "optional": [],
   // services: desktop services the app uses (import 'acde:<name>'); not the name of a system module.
   "services": [],
-  // requests: the private requests the app accepts (another app calls open('my-app', { kind: '<name>' }));
+  // requests: the private requests the app accepts (another app calls open('dumbassets', { kind: '<name>' }));
   // schemes: the URL schemes whose links it opens (lower case, without the colon).
   "requests": [],
   "schemes": []

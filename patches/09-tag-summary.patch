@@ -1,0 +1,77 @@
+--- a/src/services/render/listRenderer.js
++++ b/src/services/render/listRenderer.js
+@@ -133,6 +133,7 @@
+ 
+     if (assets.length === 0) {
+         assetList.innerHTML = '<div class="empty-state">No assets found</div>';
++        renderTagSummary();
+         return;
+     }
+ 
+@@ -391,12 +392,66 @@
+         
+         assetList.appendChild(assetItem);
+     });
++
++    // New in the Dopame port: refresh the tag overview after every list render.
++    renderTagSummary();
+ 
+     // Return whether any assets were found (for determining if we should render empty state)
+     return filteredAssets.length > 0;
+ }
+ 
+ /**
++ * Render the tag overview (tag name and asset count) under the asset list.
++ * Clicking a tag applies it as the current search.
++ */
++function renderTagSummary() {
++    const container = document.getElementById('tagSummary');
++    if (!container) return;
++
++    const counts = new Map();
++    (assets || []).forEach(asset => {
++        (asset.tags || []).forEach(tag => {
++            const name = String(tag).trim();
++            if (!name) return;
++            counts.set(name, (counts.get(name) || 0) + 1);
++        });
++    });
++
++    container.innerHTML = '';
++    if (counts.size === 0) {
++        container.hidden = true;
++        return;
++    }
++
++    container.hidden = false;
++    const title = document.createElement('div');
++    title.className = 'tag-summary-title';
++    title.textContent = 'Tags';
++    container.appendChild(title);
++
++    const chips = document.createElement('div');
++    chips.className = 'tag-summary-chips';
++    [...counts.entries()]
++        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
++        .forEach(([tag, count]) => {
++            const chip = document.createElement('button');
++            chip.type = 'button';
++            chip.className = 'tag-summary-chip';
++            chip.textContent = `${tag} (${count})`;
++            chip.addEventListener('click', () => {
++                if (!searchInput) return;
++                searchInput.value = tag;
++                const clearSearchBtn = document.getElementById('clearSearchBtn');
++                if (clearSearchBtn) clearSearchBtn.style.display = 'flex';
++                renderAssetList(tag);
++                searchInput.focus();
++            });
++            chips.appendChild(chip);
++        });
++    container.appendChild(chips);
++}
++
++/**
+  * Sort assets based on specified field and direction
+  * 
+  * @param {Array} assets Array of assets to sort

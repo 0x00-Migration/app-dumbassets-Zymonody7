@@ -1,0 +1,30 @@
+--- a/public/script.js
++++ b/public/script.js
+@@ -32,7 +32,6 @@
+     setupExistingFilePreview
+ } from '/src/services/render/index.js';
+ import { ChartManager } from '/managers/charts.js';
+-import { registerServiceWorker } from './helpers/serviceWorkerHelper.js';
+ import {     
+     initCollapsibleSections, 
+     expandSection,
+@@ -302,11 +301,17 @@
+         setupDragIcons();
+         addShortcutEventListeners();
+ 
+-        registerServiceWorker();
++        // Service Worker is not available on Dopame OS (no caching layer needed).
+     }
+     // Initialize the application
+     try { // Global try-catch to catch any initialization errors
+-        initialize();
++        if (window.__dumbassetsLocked) {
++            // The PIN gate in pin-gate.js calls this once /verify-pin succeeds.
++            // Initializing here would only fire 401s from the API.
++            window.__dumbassetsStart = initialize;
++        } else {
++            initialize();
++        }
+     } catch (err) {
+         globalThis.logError('Failed to initialize application. Please check the console for details.', err);
+     }

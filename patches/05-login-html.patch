@@ -1,0 +1,62 @@
+--- a/public/login.html
++++ b/public/login.html
+@@ -54,28 +54,23 @@
+                 // Collect PIN from inputs
+                 const inputs = Array.from(pinContainer.querySelectorAll('input'));
+                 const pin = inputs.map(input => input.value).join('').trim();
+-                
++                if (pin.length !== inputs.length) return;
++
+                 try {
+                     const response = await fetch('verify-pin', {
+                         method: 'POST',
+-                        headers: {
+-                            'Content-Type': 'application/json',
+-                        },
++                        headers: { 'Content-Type': 'application/json' },
+                         body: JSON.stringify({ pin }),
+-                        credentials: 'same-origin', // Ensure cookies are sent
+-                        redirect: 'follow' // Follow server redirects
++                        credentials: 'same-origin'
+                     });
+-                    
+-                    // If redirected, the response will be a redirect status (3xx)
+-                    if (response.redirected) {
+-                        window.location.replace(response.url);
++                    const data = await response.json();
++
++                    if (response.ok && data.ok) {
++                        window.location.replace(data.returnTo || '/');
+                         return;
+                     }
+-                    
+-                    const data = await response.json();
+-                    
++
+                     if (response.status === 429) {
+-                        // Handle lockout
+                         errorDisplay.textContent = data.error;
+                         errorDisplay.setAttribute('aria-hidden', 'false');
+                         inputs.forEach(input => {
+@@ -84,11 +79,9 @@
+                             input.disabled = true;
+                         });
+                     } else {
+-                        // Handle invalid PIN
+-                        const message = data.attemptsLeft > 0 
+-                            ? `Incorrect PIN. ${data.attemptsLeft} attempts remaining.` 
++                        const message = data.attemptsLeft > 0
++                            ? `Incorrect PIN. ${data.attemptsLeft} attempts remaining.`
+                             : 'Incorrect PIN. Last attempt before lockout.';
+-                        
+                         errorDisplay.textContent = message;
+                         errorDisplay.setAttribute('aria-hidden', 'false');
+                         inputs.forEach(input => {
+@@ -132,6 +125,7 @@
+                         input.setAttribute('inputmode', 'numeric');
+                         input.pattern = '[0-9]*';
+                         input.setAttribute('autocomplete', 'off');
++                        input.setAttribute('aria-label', `PIN digit ${i + 1}`);
+                         container.appendChild(input);
+                     }
+ 

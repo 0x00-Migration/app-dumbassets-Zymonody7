@@ -1,0 +1,21 @@
+--- a/public/managers/globalHandlers.js
++++ b/public/managers/globalHandlers.js
+@@ -21,10 +21,14 @@
+   async validateResponse(response) { // Validate the response from fetch requests
+     if (!response.ok) {
+       try {
+-        if (response.status === 401) { // Unauthorized - redirect to login
+-          const loginUrl = `${this.getApiBaseUrl()}/login`;
+-          window.location.href = loginUrl;
+-          response.errorMessage = 'Unauthorized access. Redirecting to login.';
++        if (response.status === 401) {
++          // Dopame OS: a navigation to /login would drop the session cookie and
++          // leave the window on a different document. Ask the PIN gate to show
++          // its overlay in place instead (see public/pin-gate.js).
++          if (typeof globalThis.__dumbassetsShowLock === 'function') {
++            globalThis.__dumbassetsShowLock();
++          }
++          response.errorMessage = 'Authentication required.';
+           return response;
+         }
+ 

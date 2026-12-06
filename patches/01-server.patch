@@ -1,0 +1,191 @@
+--- a/server.js
++++ b/server.js
+@@ -29,12 +29,12 @@
+ const PORT = process.env.PORT || 3000;
+ const DEBUG = process.env.DEBUG === 'TRUE';
+ const NODE_ENV = process.env.NODE_ENV || 'production';
+-const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
++const BASE_URL = process.env.BASE_URL || 'http://acde.local';
+ const DEMO_MODE = process.env.DEMO_MODE === 'true';
+ const SITE_TITLE = DEMO_MODE ? `${process.env.SITE_TITLE || 'DumbAssets'} (DEMO)` : (process.env.SITE_TITLE || 'DumbAssets');
+ const PUBLIC_DIR = path.join(__dirname, 'public');
+ const PUBLIC_ASSETS_DIR = path.join(PUBLIC_DIR, 'assets');
+-const DATA_DIR = path.join(__dirname, 'data');
++const DATA_DIR = process.env.ACDE_APP_DATA || path.join(process.cwd(), 'data');
+ const VERSION = packageJson.version;
+ const DEFAULT_SETTINGS = {
+     notificationSettings: {
+@@ -67,7 +67,9 @@
+ const CURRENCY_CODE = process.env.CURRENCY_CODE || 'USD';
+ const CURRENCY_LOCALE = process.env.CURRENCY_LOCALE || 'en-US';
+ 
+-generatePWAManifest(SITE_TITLE);
++// Dopame OS has no Service Worker; skip writing a PWA manifest into the
++// read-only app package. The manifest is not part of the core feature list.
++// generatePWAManifest(SITE_TITLE);
+ // Set timezone from environment variable or default to America/Chicago
+ process.env.TZ = process.env.TZ || 'America/Chicago';
+ 
+@@ -100,8 +102,11 @@
+     }
+ })();
+ const projectName = packageJson.name.toUpperCase().replace(/-/g, '_');
+-const PIN = process.env.DUMBASSETS_PIN;
+-console.log('PIN:', PIN);
++// Dopame OS runs this as a single-user app, so PIN protection is off by
++// default: the app is usable (and callable by the operator's assistant) right
++// after install. Set DUMBASSETS_PIN in the environment to turn it back on; the
++// in-page gate in public/pin-gate.js handles the unlock without navigating.
++const PIN = process.env.DUMBASSETS_PIN || '';
+ if (!PIN || PIN.trim() === '') {
+     debugLog('PIN protection is disabled');
+ } else {
+@@ -180,9 +185,20 @@
+     }
+     
+     // Fallback to localhost with default port
+-    return 'http://localhost:3000';
++    return 'http://acde.local';
+ }
+ 
++// The PIN gate asks this before rendering the dashboard. It must stay outside
++// the auth middleware: an unauthenticated 401 would trip the client's redirect
++// handler, and a redirect would drop the session cookie on Dopame OS.
++app.get(BASE_PATH + '/api/auth-status', (req, res) => {
++    const pinCookie = req.cookies[`${projectName}_PIN`];
++    const authenticated = !PIN || PIN.trim() === ''
++        || !!req.session.authenticated
++        || verifyPin(PIN, pinCookie);
++    res.json({ authenticated });
++});
++
+ // --- AUTHENTICATION MIDDLEWARE FOR ALL PROTECTED ROUTES ---
+ app.use(BASE_PATH, (req, res, next) => {
+     // List of paths that should be publicly accessible
+@@ -195,8 +211,23 @@
+         '/styles.css',
+         '/manifest.json',
+         '/asset-manifest.json',
++        // Frontend modules, served before the PIN gate can run. They are code,
++        // not user data; records and uploads stay protected below.
++        '/script.js',
++        '/pin-gate.js',
++        '/actions.js',
++        '/managers/',
++        '/helpers/',
++        '/js/',
++        '/src/',
+     ];
+ 
++    // The dashboard shell contains the in-page PIN overlay, so it is always
++    // served; its API calls stay protected below.
++    if (req.path === '/' || req.path === '') {
++        return next();
++    }
++
+     // Check if the current path matches any of the public paths
+     if (publicPaths.some(path => req.path.startsWith(path))) {
+         return next();
+@@ -366,8 +397,7 @@
+         
+         debugLog('No PIN set, redirecting to:', returnTo);
+         
+-        // Redirect to the intended destination
+-        return res.redirect(returnTo);
++        return res.json({ ok: true, returnTo });
+     }
+ 
+     // Check if IP is locked out
+@@ -413,8 +443,7 @@
+         
+         debugLog('Redirecting after successful login to:', returnTo);
+         
+-        // Redirect to the intended destination
+-        res.redirect(returnTo);
++        return res.json({ ok: true, returnTo });
+     } else {
+         debugLog('PIN verification failed - Invalid PIN');
+         // Record failed attempt
+@@ -431,20 +460,20 @@
+ });
+ 
+ // Login page static assets (need to be accessible without authentication)
+-app.use(BASE_PATH + '/styles.css', express.static('public/styles.css'));
+-app.use(BASE_PATH + '/script.js', express.static('public/script.js'));
++app.use(BASE_PATH + '/styles.css', express.static(path.join(PUBLIC_DIR, 'styles.css')));
++app.use(BASE_PATH + '/script.js', express.static(path.join(PUBLIC_DIR, 'script.js')));
+ 
+ // Module files (need to be accessible for imports)
+-app.use(BASE_PATH + '/src/services/fileUpload', express.static('src/services/fileUpload'));
+-app.use(BASE_PATH + '/src/services/render', express.static('src/services/render'));
++app.use(BASE_PATH + '/src/services/fileUpload', express.static(path.join(__dirname, 'src/services/fileUpload')));
++app.use(BASE_PATH + '/src/services/render', express.static(path.join(__dirname, 'src/services/render')));
+ 
+ // Serve Chart.js from node_modules
+-app.use(BASE_PATH + '/js/chart.js', express.static('node_modules/chart.js/dist/chart.umd.js'));
++app.use(BASE_PATH + '/js/chart.js', express.static(path.join(PUBLIC_DIR, 'js/chart.js')));
+ 
+ // Serve uploaded files
+-app.use(BASE_PATH + '/Images', express.static('data/Images'));
+-app.use(BASE_PATH + '/Receipts', express.static('data/Receipts'));
+-app.use(BASE_PATH + '/Manuals', express.static('data/Manuals'));
++app.use(BASE_PATH + '/Images', express.static(path.join(DATA_DIR, 'Images')));
++app.use(BASE_PATH + '/Receipts', express.static(path.join(DATA_DIR, 'Receipts')));
++app.use(BASE_PATH + '/Manuals', express.static(path.join(DATA_DIR, 'Manuals')));
+ 
+ // Protected API routes
+ app.use('/api', (req, res, next) => {
+@@ -1112,10 +1141,20 @@
+     }
+ });
+ 
+-const uploadImage = multer({ 
++// A file picked in the Dopame OS window can arrive without a MIME type (the
++// runtime does not sniff by extension), so fall back to the extension.
++function hasImageSignature(file) {
++    const type = (file.mimetype || '').toLowerCase();
++    if (type.startsWith('image/')) return true;
++    if (type && type !== 'application/octet-stream') return false;
++    return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.heic']
++        .includes(path.extname(file.originalname || '').toLowerCase());
++}
++
++const uploadImage = multer({
+     storage: imageStorage,
+     fileFilter: (req, file, cb) => {
+-        if (file.mimetype.startsWith('image/')) {
++        if (hasImageSignature(file)) {
+             cb(null, true);
+         } else {
+             cb(new Error('Only image files are allowed'));
+@@ -1123,10 +1162,11 @@
+     }
+ });
+ 
+-const uploadReceipt = multer({ 
++const uploadReceipt = multer({
+     storage: receiptStorage,
+     fileFilter: (req, file, cb) => {
+-        if (file.mimetype.startsWith('image/') || file.mimetype === 'application/pdf') {
++        const type = (file.mimetype || '').toLowerCase();
++        if (hasImageSignature(file) || type === 'application/pdf') {
+             cb(null, true);
+         } else {
+             cb(new Error('Only image and PDF files are allowed'));
+@@ -1533,6 +1573,16 @@
+ 
+ // Warranty expiration notification cron
+ startWarrantyCron();
++
++// Upload errors (wrong type, too large) reach this; the page parses JSON, so
++// answer JSON instead of Express's default HTML error page.
++app.use((err, req, res, next) => {
++    if (!err) return next();
++    if (err.name === 'MulterError' || /files are allowed/i.test(err.message || '')) {
++        return res.status(400).json({ error: err.message });
++    }
++    return next(err);
++});
+ 
+ // --- START SERVER ---
+ app.listen(PORT, () => {

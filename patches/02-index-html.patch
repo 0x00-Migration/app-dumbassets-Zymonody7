@@ -1,0 +1,47 @@
+--- a/public/index.html
++++ b/public/index.html
+@@ -7,10 +7,22 @@
+     <script src="config.js"></script>
+     <link rel="stylesheet" href="styles.css">
+     <link rel="icon" type="image/svg+xml" href="assets/dumbassets.svg">
+-    <link rel="manifest" href="manifest.json">
+     <script src="js/chart.js"></script>
+ </head>
+-<body>
++<body class="locked">
++    <!-- PIN gate. Dopame OS keeps one document per window, so the PIN is
++         checked here instead of navigating to login.html: the session cookie
++         set by /verify-pin only survives in this document. -->
++    <div id="loginOverlay" class="login-overlay" hidden>
++        <form id="pinForm" class="pin-form">
++            <h2>Enter PIN</h2>
++            <div class="pin-input-container"></div>
++            <div class="pin-error" role="alert" aria-hidden="true">Incorrect PIN. Please try again.</div>
++        </form>
++        <div class="dumbware-credit">
++            Built by <a href="https://dumbware.io" target="_blank" rel="noopener noreferrer">DumbWare</a>
++        </div>
++    </div>
+     <main>
+         <div class="container">
+             <div class="header-top">
+@@ -115,6 +127,8 @@
+                             <p>No assets found. Add your first asset to get started.</p>
+                         </div>
+                     </div>
++                    <!-- New in the Dopame port: tag overview with counts -->
++                    <div id="tagSummary" class="tag-summary" hidden></div>
+                 </div>
+         
+                 <!-- Right panel: Asset details and sub-assets -->
+@@ -853,7 +867,9 @@
+         Built by <a href="https://dumbware.io" target="_blank" rel="noopener noreferrer">DumbWare</a>
+     </div>
+     <div id="toast-container" class="toast-container"></div>
++    <script src="pin-gate.js"></script>
+     <script src="script.js" type="module"></script>
++    <script src="actions.js" type="module"></script>
+     <script src="js/datepicker-enhancement.js"></script>
+ </body>
+ </html>
+\ No newline at end of file
