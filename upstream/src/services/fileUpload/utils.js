@@ -11,13 +11,21 @@
  */
 export function validateFileType(file, acceptString) {
     if (!file || !acceptString) return false;
-    
-    const acceptedTypes = acceptString.split(',').map(type => type.trim());
-    const fileType = file.type;
-    const fileExtension = '.' + file.name.split('.').pop().toLowerCase();
-    
+
+    const acceptedTypes = acceptString.split(',').map(type => type.trim().toLowerCase());
+    const fileType = (file.type || '').toLowerCase();
+    const isGenericType = !fileType || fileType === 'application/octet-stream';
+    const lastDot = (file.name || '').lastIndexOf('.');
+    const fileExtension = lastDot !== -1 ? file.name.slice(lastDot).toLowerCase() : '';
+    const imageExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.heic'];
+
     return acceptedTypes.some(type => {
-        if (type === 'image/*') return fileType.startsWith('image/');
+        if (type === 'image/*') {
+            return fileType.startsWith('image/') || (isGenericType && imageExtensions.includes(fileExtension));
+        }
+        if (type === 'application/pdf') {
+            return fileType === 'application/pdf' || (isGenericType && fileExtension === '.pdf');
+        }
         if (type.includes('*')) return fileType.startsWith(type.replace('*', ''));
         return type === fileType || type === fileExtension;
     });

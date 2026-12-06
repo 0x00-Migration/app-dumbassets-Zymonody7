@@ -9,7 +9,7 @@ for p in ../patches/*.patch; do patch -p1 < "$p"; done
 ```
 
 当前仓库里的 `upstream/` **已经打好这些补丁**，构建时不需要再应用一次。
-补丁按文件组织，一个文件一个补丁，便于逐条对照改动。
+`01`–`09` 为初始迁移补丁，`10-dopame-enhancements.patch` 为在当前已打好补丁的 `upstream/` 上叠加的增量补丁。
 
 | 补丁 | 改了什么 |
 | --- | --- |
@@ -20,23 +20,18 @@ for p in ../patches/*.patch; do patch -p1 < "$p"; done
 | `05-login-html.patch` | PIN 输入框加 `aria-label`；`/login` 仅作为普通浏览器的回退路径 |
 | `06-styles.patch` | 覆盖层与锁定状态的样式 |
 | `07-pin-gate-js.patch` | 新增 `public/pin-gate.js`：同文档 PIN 解锁 |
-| `08-actions-js.patch` | 新增 `public/actions.js`：总管可调用的 6 个功能 |
+| `08-actions-js.patch` | 新增 `public/actions.js`：总管可调用功能 |
+| `09-tag-summary.patch` | 侧栏“标签总览”功能 |
+| `10-dopame-enhancements.patch` | 增量完善：默认 PIN `1234` 与 `settings.json` 持久化、冷启动 `X-DumbAssets-Action: 1` 鉴权直通、PDF/说明书上传 MIME 扩展名兜底、页面内 `#confirmDialog` 与 toast 替换全部 `confirm()`/`alert()`、3 个新功能（资产组合摘要与保修预警栏、一键复制资产、CSV/JSON 导出）及 3 个总管动作（`attach_receipt`、`duplicate_asset`、`export_assets`） |
 
 ## 不在补丁里的两处生成物
 
 Dopame 的页面只能从**包内文件**加载 ES 模块，`script.js` 又用 `/src/services/...`
-这样的绝对路径导入，因此把上游的 `src/` 原样复制到 `public/src/`，并把
+这样的绝对路径导入，因此把上游的 `src/` 同步复制到 `public/src/`，并把
 `chart.js` 的 UMD 构建（`node_modules/chart.js/dist/chart.umd.js`）复制为
-`public/js/chart.js`。两者都无改动，可直接用上游文件重建：
+`public/js/chart.js`。同步命令：
 
 ```sh
-cp -R upstream/src upstream/public/src
+rm -rf upstream/public/src && cp -R upstream/src upstream/public/src
 cp node_modules/chart.js/dist/chart.umd.js upstream/public/js/chart.js
 ```
-
-## 新功能
-
-`09-tag-summary.patch` 给侧栏加了“标签总览”：每个标签和它的资产数，点一下就把该标签
-当搜索条件。改动在 `src/services/render/listRenderer.js`（`renderTagSummary()`），
-对应的 `index.html` 容器和 `styles.css` 样式分别落在 `02-index-html.patch` 和
-`06-styles.patch` 里。

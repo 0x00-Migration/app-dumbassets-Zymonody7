@@ -13,6 +13,7 @@ let openAssetModal;
 let openSubAssetModal;
 let deleteAsset;
 let deleteSubAsset;
+let onDuplicateAsset;
 let createSubAssetElement;
 let handleSidebarNav;
 let renderSubAssets;
@@ -47,6 +48,7 @@ function initRenderer(config) {
     openSubAssetModal = config.openSubAssetModal;
     deleteAsset = config.deleteAsset;
     deleteSubAsset = config.deleteSubAsset;
+    onDuplicateAsset = config.onDuplicateAsset;
     createSubAssetElement = config.createSubAssetElement;
     handleSidebarNav = config.handleSidebarNav;
     renderSubAssets = config.renderSubAssets;
@@ -462,14 +464,15 @@ function renderAssetDetails(assetId, isSubAsset = false) {
                     </div>
                 </div>
                 <div class="asset-actions">
-                    ${isSub ? `<button class="back-to-parent-btn" title="Back to Parent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>` : ''}
-                    <button class="copy-link-btn" data-id="${asset.id}" data-parent-id="${asset.parentId || ''}" title="Copy Link">
+                    ${isSub ? `<button class="back-to-parent-btn" title="Back to Parent" aria-label="Back to Parent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>` : ''}
+                    <button class="copy-link-btn" data-id="${asset.id}" data-parent-id="${asset.parentId || ''}" title="Copy Link" aria-label="Copy Link">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
                     </button>
-                    <button class="edit-asset-btn" data-id="${asset.id}" title="Edit">
+                    ${!isSub ? `<button class="duplicate-asset-btn" data-id="${asset.id}" title="Duplicate" aria-label="Duplicate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}
+                    <button class="edit-asset-btn" data-id="${asset.id}" title="Edit" aria-label="Edit">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19.5 3 21l1.5-4L16.5 3.5z"/></svg>
                     </button>
-                    <button class="delete-asset-btn" data-id="${asset.id}" title="Delete">
+                    <button class="delete-asset-btn" data-id="${asset.id}" title="Delete" aria-label="Delete">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
                     </button>
                 </div>
@@ -533,22 +536,25 @@ function renderAssetDetails(assetId, isSubAsset = false) {
             // Copy to clipboard
             navigator.clipboard.writeText(assetUrl).then(() => {
                 // Show success toast using global toaster
-                if (globalThis.toaster) {
-                    globalThis.toaster.show('Asset link copied to clipboard!', 'success', false, 2000);
-                } else {
-                    // Fallback alert if toaster is not available
-                    alert('Asset link copied to clipboard!');
-                }
+                globalThis.toaster?.show('Asset link copied to clipboard!', 'success', false, 2000);
             }).catch(err => {
                 console.error('Failed to copy link to clipboard:', err);
                 // Show error toast using global error handler
                 if (globalThis.logError) {
                     globalThis.logError('Failed to copy link to clipboard', err, false, 3000);
                 } else {
-                    // Fallback alert if error handler is not available
-                    alert('Failed to copy link to clipboard. Please try again.');
+                    globalThis.toaster?.show('Failed to copy link to clipboard. Please try again.', 'error', false, 3000);
                 }
             });
+        });
+    }
+
+    const duplicateBtn = assetDetails.querySelector('.duplicate-asset-btn');
+    if (duplicateBtn) {
+        duplicateBtn.addEventListener('click', async () => {
+            if (typeof onDuplicateAsset === 'function') {
+                await onDuplicateAsset(asset);
+            }
         });
     }
     

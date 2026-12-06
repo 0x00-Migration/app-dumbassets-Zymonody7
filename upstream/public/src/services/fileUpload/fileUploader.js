@@ -182,8 +182,12 @@ function setupFileInputPreview(inputId, previewId, isDocument = false, fileType 
             }
             
             // Set up delete handler
-            const deleteHandler = () => {
-                if (confirm(`Are you sure you want to delete this ${docType}?`)) {
+            const deleteHandler = async () => {
+                const confirmed = await globalThis.showConfirmDialog(
+                    `Are you sure you want to delete this ${docType}?`,
+                    { title: 'Delete File', confirmText: 'Confirm' }
+                );
+                if (confirmed) {
                     removeFile(file);
                 }
             };
@@ -197,8 +201,12 @@ function setupFileInputPreview(inputId, previewId, isDocument = false, fileType 
             const reader = new FileReader();
             reader.onload = (e) => {
                 // Set up delete handler
-                const deleteHandler = () => {
-                    if (confirm('Are you sure you want to delete this image?')) {
+                const deleteHandler = async () => {
+                    const confirmed = await globalThis.showConfirmDialog(
+                        'Are you sure you want to delete this image?',
+                        { title: 'Delete Image', confirmText: 'Confirm' }
+                    );
+                    if (confirmed) {
                         removeFile(file);
                     }
                 };
@@ -518,19 +526,16 @@ function setupDragAndDrop() {
                 if (invalidFiles > 0) {
                     if (validFiles > 0) {
                         const fileText = acceptsMultiple ? 'file(s)' : 'file';
-                        globalThis.toaster?.show(`${validFiles} valid ${fileText} added. ${invalidFiles} file(s) were invalid or duplicate and were skipped.`, 'error') ||
-                        alert(`${validFiles} valid ${fileText} added. ${invalidFiles} file(s) were invalid or duplicate and were skipped.`);
+                        globalThis.toaster?.show(`${validFiles} valid ${fileText} added. ${invalidFiles} file(s) were invalid or duplicate and were skipped.`, 'error');
                     } else {
                         const message = acceptsMultiple
                             ? 'Invalid file type(s) or duplicate files. Please upload supported, non-duplicate files.'
                             : 'Invalid file type. Please upload a supported file.';
-                        if (globalThis.toaster) globalThis.toaster.show(message, 'error');
-                        else alert(message);
+                        globalThis.toaster?.show(message, 'error');
                     }
                 } else if (validFiles > 1 && !acceptsMultiple) {
                     // User dropped multiple files on a single-file input
-                    if (globalThis.toaster) globalThis.toaster?.show('Only one file allowed. The first valid file was selected.', 'error');
-                    else alert('Only one file allowed. The first valid file was selected.');
+                    globalThis.toaster?.show('Only one file allowed. The first valid file was selected.', 'error');
                 }
             }
         }

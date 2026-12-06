@@ -102,15 +102,46 @@ const BASE_PATH = (() => {
     }
 })();
 const projectName = packageJson.name.toUpperCase().replace(/-/g, '_');
-// Dopame OS runs this as a single-user app, so PIN protection is off by
-// default: the app is usable (and callable by the operator's assistant) right
-// after install. Set DUMBASSETS_PIN in the environment to turn it back on; the
-// in-page gate in public/pin-gate.js handles the unlock without navigating.
-const PIN = process.env.DUMBASSETS_PIN || '';
-if (!PIN || PIN.trim() === '') {
+// Dopame OS runs this as a single-user app with a default 4-digit PIN (1234).
+// Set DUMBASSETS_PIN in the environment to override or disable (""), or configure
+// security.pin in DATA_DIR/settings.json. The in-page gate in public/pin-gate.js
+// handles unlock without navigating, and approved Manager AI actions bypass the
+// UI gate via the X-DumbAssets-Action header.
+const DEFAULT_PIN = '1234';
+
+function loadSettings() {
+    const settingsPath = path.join(DATA_DIR, 'settings.json');
+    try {
+        if (!fs.existsSync(settingsPath)) return {};
+        const raw = fs.readFileSync(settingsPath, 'utf8');
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (err) {
+        debugLog('Failed to read settings.json:', err.message);
+        return {};
+    }
+}
+
+function getActivePin() {
+    if (process.env.DUMBASSETS_PIN !== undefined) {
+        return String(process.env.DUMBASSETS_PIN).trim();
+    }
+    const settings = loadSettings();
+    if (settings.security && typeof settings.security.pin === 'string') {
+        return settings.security.pin.trim();
+    }
+    return DEFAULT_PIN;
+}
+
+function isActionRequest(req) {
+    return req.get('X-DumbAssets-Action') === '1';
+}
+
+const initialPin = getActivePin();
+if (!initialPin) {
     debugLog('PIN protection is disabled');
 } else {
-    debugLog('PIN protection is enabled, PIN length:', PIN.length);
+    debugLog('PIN protection is enabled, PIN length:', initialPin.length);
 }
 
 // --- BRUTE FORCE PROTECTION ---
@@ -192,10 +223,11 @@ function getBaseUrl(req) {
 // the auth middleware: an unauthenticated 401 would trip the client's redirect
 // handler, and a redirect would drop the session cookie on Dopame OS.
 app.get(BASE_PATH + '/api/auth-status', (req, res) => {
+    const activePin = getActivePin();
     const pinCookie = req.cookies[`${projectName}_PIN`];
-    const authenticated = !PIN || PIN.trim() === ''
+    const authenticated = !activePin
         || !!req.session.authenticated
-        || verifyPin(PIN, pinCookie);
+        || verifyPin(activePin, pinCookie);
     res.json({ authenticated });
 });
 
@@ -233,6 +265,11 @@ app.use(BASE_PATH, (req, res, next) => {
         return next();
     }
 
+    // Approved Manager AI actions can operate even before UI PIN unlock.
+    if (isActionRequest(req)) {
+        return next();
+    }
+
     // For all other paths, apply both origin validation and auth middleware
     originValidationMiddleware(req, res, () => {
         authMiddleware(req, res, () => {
@@ -252,17 +289,19 @@ function verifyPin(storedPin, providedPin) {
 
 // --- AUTH MIDDLEWARE ---
 function authMiddleware(req, res, next) {
+    const activePin = getActivePin();
     debugLog('Auth check for path:', req.path, 'Method:', req.method);
-    if (!PIN || PIN.trim() === '') return next();
+    if (!activePin) return next();
+    if (isActionRequest(req)) return next();
 
     const pinCookie = req.cookies[`${projectName}_PIN`];
-    if (req.session.authenticated || verifyPin(PIN, pinCookie)) {
+    if (req.session.authenticated || verifyPin(activePin, pinCookie)) {
         debugLog('Auth successful - Valid cookie found');
         req.session.authenticated = true;
         return next();
     }
 
-    if (req.path.startsWith('/api/') || req.xhr) {
+    if (req.originalUrl.startsWith(BASE_PATH + '/api/') || req.originalUrl.startsWith('/api/') || req.path.startsWith('/api/') || req.xhr) {
         req.session.authenticated = false;
         // Return JSON error for API requests
         return res.status(401).json({ 
@@ -353,8 +392,9 @@ app.get(BASE_PATH + "/asset-manifest.json", (req, res) => {
 
 // Unprotected routes and files (accessible without login)
 app.get(BASE_PATH + '/login', (req, res) => {
+    const activePin = getActivePin();
     // If no PIN is set, redirect to return URL or main page (preserving any asset parameters)
-    if (!PIN || PIN.trim() === '') {
+    if (!activePin) {
         const returnTo = req.query.returnTo || (BASE_PATH + '/');
         debugLog('No PIN set, redirecting to:', returnTo);
         return res.redirect(returnTo);
@@ -377,15 +417,17 @@ app.get(BASE_PATH + '/login', (req, res) => {
 });
 
 app.get(BASE_PATH + '/pin-length', (req, res) => {
-    if (!PIN || PIN.trim() === '') return res.json({ length: 0 });
-    res.json({ length: PIN.length });
+    const activePin = getActivePin();
+    if (!activePin) return res.json({ length: 0 });
+    res.json({ length: activePin.length });
 });
 
 app.post(BASE_PATH + '/verify-pin', (req, res) => {
+    const activePin = getActivePin();
     debugLog('PIN verification attempt from IP:', req.ip);
     
     // If no PIN is set, authentication is successful
-    if (!PIN || PIN.trim() === '') {
+    if (!activePin) {
         debugLog('PIN verification bypassed - No PIN configured');
         req.session.authenticated = true;
         
@@ -418,7 +460,7 @@ app.post(BASE_PATH + '/verify-pin', (req, res) => {
     }
 
     // Verify PIN first
-    const isPinValid = verifyPin(PIN, pin);
+    const isPinValid = verifyPin(activePin, pin);
     if (isPinValid) {
         debugLog('PIN verification successful');
         // Reset attempts on successful login
@@ -478,7 +520,10 @@ app.use(BASE_PATH + '/Manuals', express.static(path.join(DATA_DIR, 'Manuals')));
 // Protected API routes
 app.use('/api', (req, res, next) => {
     console.log(`API Request: ${req.method} ${req.path}`);
-    next();
+    if (isActionRequest(req)) return next();
+    const activePin = getActivePin();
+    if (!activePin) return next();
+    return authMiddleware(req, res, next);
 });
 
 // --- ASSET MANAGEMENT (existing code preserved) ---
@@ -1162,11 +1207,32 @@ const uploadImage = multer({
     }
 });
 
+function hasPdfSignature(file) {
+    const type = (file.mimetype || '').toLowerCase();
+    if (type === 'application/pdf') return true;
+    if (type && type !== 'application/octet-stream') return false;
+    return path.extname(file.originalname || '').toLowerCase() === '.pdf';
+}
+
+function hasManualSignature(file) {
+    const type = (file.mimetype || '').toLowerCase();
+    const allowedTypes = [
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'text/markdown',
+        'text/plain',
+    ];
+    if (allowedTypes.includes(type)) return true;
+    if (type && type !== 'application/octet-stream') return false;
+    return ['.pdf', '.doc', '.docx', '.md', '.txt']
+        .includes(path.extname(file.originalname || '').toLowerCase());
+}
+
 const uploadReceipt = multer({
     storage: receiptStorage,
     fileFilter: (req, file, cb) => {
-        const type = (file.mimetype || '').toLowerCase();
-        if (hasImageSignature(file) || type === 'application/pdf') {
+        if (hasImageSignature(file) || hasPdfSignature(file)) {
             cb(null, true);
         } else {
             cb(new Error('Only image and PDF files are allowed'));
@@ -1177,17 +1243,10 @@ const uploadReceipt = multer({
 const uploadManual = multer({ 
     storage: manualStorage,
     fileFilter: (req, file, cb) => {
-        const allowedTypes = [
-            'application/pdf',
-            'application/msword',
-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-            'text/markdown',
-            'text/plain',
-        ];
-        if (allowedTypes.includes(file.mimetype)) {
+        if (hasManualSignature(file)) {
             cb(null, true);
         } else {
-            cb(new Error('Only PDF, DOC, and DOCX files are allowed'));
+            cb(new Error('Only PDF, DOC, DOCX, MD, and TXT files are allowed'));
         }
     }
 });
@@ -1398,11 +1457,102 @@ app.post('/api/import-assets', upload.single('file'), (req, res) => {
     }
 });
 
+function escapeCsvField(value) {
+    if (value === null || value === undefined) return '';
+    const str = String(value);
+    if (/[",\r\n]/.test(str)) {
+        return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+}
+
+// Export all assets and components as RFC-4180 CSV
+app.get('/api/export/csv', (req, res) => {
+    try {
+        const assets = readJsonFile(assetsFilePath);
+        const subAssets = readJsonFile(subAssetsFilePath);
+        const header = [
+            'id', 'type', 'parentId', 'name', 'manufacturer', 'modelNumber',
+            'serialNumber', 'purchaseDate', 'price', 'quantity',
+            'warrantyExpiration', 'tags', 'description'
+        ];
+        const rows = [header.join(',')];
+
+        assets.forEach(asset => {
+            const row = [
+                asset.id || '',
+                'asset',
+                '',
+                asset.name || '',
+                asset.manufacturer || '',
+                asset.modelNumber || '',
+                asset.serialNumber || '',
+                asset.purchaseDate || '',
+                asset.price ?? '',
+                asset.quantity || 1,
+                asset.warranty?.isLifetime ? 'Lifetime' : (asset.warranty?.expirationDate || ''),
+                Array.isArray(asset.tags) ? asset.tags.join('; ') : '',
+                asset.description || asset.notes || ''
+            ];
+            rows.push(row.map(escapeCsvField).join(','));
+        });
+
+        subAssets.forEach(sub => {
+            const row = [
+                sub.id || '',
+                sub.parentSubId ? 'subcomponent' : 'component',
+                sub.parentId || '',
+                sub.name || '',
+                sub.manufacturer || '',
+                sub.modelNumber || '',
+                sub.serialNumber || '',
+                sub.purchaseDate || '',
+                sub.purchasePrice ?? sub.price ?? '',
+                sub.quantity || 1,
+                sub.warranty?.isLifetime ? 'Lifetime' : (sub.warranty?.expirationDate || ''),
+                Array.isArray(sub.tags) ? sub.tags.join('; ') : '',
+                sub.description || sub.notes || ''
+            ];
+            rows.push(row.map(escapeCsvField).join(','));
+        });
+
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="dumbassets-export.csv"');
+        res.send(rows.join('\r\n'));
+    } catch (err) {
+        console.error('CSV export error:', err);
+        res.status(500).json({ error: 'Failed to export CSV' });
+    }
+});
+
+// Export all assets and components as JSON
+app.get('/api/export/json', (req, res) => {
+    try {
+        const assets = readJsonFile(assetsFilePath);
+        const subAssets = readJsonFile(subAssetsFilePath);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', 'attachment; filename="dumbassets-export.json"');
+        res.json({
+            exportedAt: new Date().toISOString(),
+            assetCount: assets.length,
+            componentCount: subAssets.length,
+            assets,
+            components: subAssets
+        });
+    } catch (err) {
+        console.error('JSON export error:', err);
+        res.status(500).json({ error: 'Failed to export JSON' });
+    }
+});
+
 // Get all settings
 app.get('/api/settings', (req, res) => {
     try {
         const appSettings = getAppSettings();
-        res.json(appSettings);
+        const safeSettings = { ...appSettings };
+        delete safeSettings.security;
+        safeSettings.pinConfigured = Boolean(getActivePin());
+        res.json(safeSettings);
     } catch (err) {
         res.status(500).json({ error: 'Failed to load settings' });
     }
@@ -1412,12 +1562,35 @@ app.get('/api/settings', (req, res) => {
 app.post('/api/settings', (req, res) => {
     try {
         const config = getAppSettings();
-        // Update settings with the new values
-        const updatedConfig = { ...config, ...req.body };
+        const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+        const incomingSecurity = body.security;
+        delete body.security;
 
+        // Update config.json (UI/notification settings) without storing raw PIN there
+        const updatedConfig = { ...config, ...body };
+        delete updatedConfig.security;
         const configPath = path.join(DATA_DIR, 'config.json');
+        ensureDirectoryExists(DATA_DIR);
         fs.writeFileSync(configPath, JSON.stringify(updatedConfig, null, 2));
-        res.json({ success: true });
+
+        // Persist security.pin in DATA_DIR/settings.json when provided
+        const settingsPath = path.join(DATA_DIR, 'settings.json');
+        const existingSettings = loadSettings();
+        const updatedSettings = {
+            ...existingSettings,
+            ...body
+        };
+        if (incomingSecurity && typeof incomingSecurity === 'object') {
+            updatedSettings.security = {
+                ...(existingSettings.security || {}),
+                ...(typeof incomingSecurity.pin === 'string'
+                    ? { pin: incomingSecurity.pin.trim() }
+                    : {})
+            };
+        }
+        fs.writeFileSync(settingsPath, JSON.stringify(updatedSettings, null, 2));
+
+        res.json({ success: true, pinConfigured: Boolean(getActivePin()) });
     } catch (err) {
         res.status(500).json({ error: 'Failed to save settings' });
     }
@@ -1589,7 +1762,7 @@ app.listen(PORT, () => {
     debugLog('Server Configuration:', {
         port: PORT,
         basePath: BASE_PATH,
-        pinProtection: !!PIN,
+        pinProtection: !!getActivePin(),
         nodeEnv: NODE_ENV,
         debug: DEBUG,
         version: VERSION,

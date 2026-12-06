@@ -137,8 +137,12 @@ export function setupFilePreview(container, type, displayPath, originalPath, fil
 
     const confirmMessage = `Are you sure you want to delete this ${type}?`;
     
-    const onDelete = () => {
-        if (confirm(confirmMessage)) {
+    const onDelete = async () => {
+        const confirmed = await globalThis.showConfirmDialog(
+            confirmMessage,
+            { title: 'Delete File', confirmText: 'Confirm' }
+        );
+        if (confirmed) {
             // Remove only this specific preview element
             previewElement.remove();
             if (modalManager && modalManager.filesToDelete) {
@@ -185,8 +189,12 @@ export function setupExistingFilePreview(container, type, displayPath, originalP
 
     // Create the delete handler that integrates with the modal manager's filesToDelete system
     const confirmMessage = `Are you sure you want to delete this ${type}?`;
-    const onDelete = () => {
-        if (confirm(confirmMessage)) {
+    const onDelete = async () => {
+        const confirmed = await globalThis.showConfirmDialog(
+            confirmMessage,
+            { title: 'Delete File', confirmText: 'Confirm' }
+        );
+        if (confirmed) {
             // Remove the preview element
             previewElement.remove();
             

@@ -5,6 +5,7 @@
     updateListState,
     updateDashboardFilter,
     updateSort,
+    clearWarrantyQuickFilter,
     renderAssetList,
     sortAssets,
     
@@ -33,6 +34,7 @@ import {
     updateListState,
     updateDashboardFilter,
     updateSort,
+    clearWarrantyQuickFilter,
     renderAssetList,
     sortAssets
 } from './listRenderer.js';
@@ -62,6 +64,7 @@ export {
     updateListState,
     updateDashboardFilter,
     updateSort,
+    clearWarrantyQuickFilter,
     renderAssetList,
     sortAssets,
     

@@ -1,0 +1,1488 @@
+diff --git a/middleware/cors.js b/middleware/cors.js
+index f1eb81c..4089132 100644
+--- a/middleware/cors.js
++++ b/middleware/cors.js
+@@ -75,7 +75,7 @@ function getCorsOptions(baseUrl) {
+     origin: allowedOrigins,
+     credentials: true,
+     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+-    allowedHeaders: ['Content-Type', 'Authorization'],
++    allowedHeaders: ['Content-Type', 'Authorization', 'X-DumbAssets-Action'],
+   };
+   return corsOptions;
+ }
+diff --git a/public/actions.js b/public/actions.js
+index 506850e..79be8c6 100644
+--- a/public/actions.js
++++ b/public/actions.js
+@@ -1,14 +1,16 @@
+ // Agent-facing actions for DumbAssets on Dopame OS.
+-// These cover three of the four core feature groups: asset/component creation,
+-// photo upload, and search/tagging. The PIN unlock stays a UI action, with
+-// aria-labels on the digit boxes so an operator can complete it by name.
++// These cover asset/component CRUD, tagging, photo & receipt uploads,
++// duplication, search, and CSV/JSON export. Approved Manager AI requests
++// send X-DumbAssets-Action: 1 so they work even on cold start before UI PIN unlock.
+ 
+ import { actions } from 'acde:actions';
+ 
+ const jsonHeaders = { 'Content-Type': 'application/json' };
+ 
+ async function api(path, options = {}) {
+-  const response = await fetch(path, options);
++  const headers = new Headers(options.headers || {});
++  headers.set('X-DumbAssets-Action', '1');
++  const response = await fetch(path, { ...options, headers });
+   const text = await response.text();
+   let data;
+   try {
+@@ -18,11 +20,28 @@ async function api(path, options = {}) {
+   }
+   if (!response.ok) {
+     const message = data && data.error ? data.error : `HTTP ${response.status}`;
+-    throw new Error(message);
++    const err = new Error(message);
++    err.code = response.status === 404 ? 'not_found' : 'api_error';
++    throw err;
+   }
+   return data;
+ }
+ 
++function registerAction(name, fn) {
++  actions.handle(name, async (args = {}) => {
++    try {
++      return await fn(args);
++    } catch (err) {
++      return {
++        error: {
++          code: err?.code || 'failed',
++          message: err?.message || String(err),
++        },
++      };
++    }
++  });
++}
++
+ async function allAssets() {
+   const assets = await api('/api/assets');
+   return Array.isArray(assets) ? assets : [];
+@@ -35,7 +54,11 @@ async function allComponents() {
+ 
+ function findAsset(assets, id) {
+   const asset = assets.find((item) => item.id === id);
+-  if (!asset) throw new Error(`asset ${id} not found`);
++  if (!asset) {
++    const err = new Error(`asset ${id} not found`);
++    err.code = 'not_found';
++    throw err;
++  }
+   return asset;
+ }
+ 
+@@ -49,12 +72,13 @@ function assetSummary(asset) {
+     price: asset.price || 0,
+     tags: Array.isArray(asset.tags) ? asset.tags : [],
+     photoPaths: Array.isArray(asset.photoPaths) ? asset.photoPaths : [],
++    receiptPaths: Array.isArray(asset.receiptPaths) ? asset.receiptPaths : [],
+     componentCount: undefined,
+   };
+ }
+ 
+ // Read every asset, optionally filtered by a free-text query and/or a tag.
+-actions.handle('search_assets', async (args = {}) => {
++registerAction('search_assets', async (args = {}) => {
+   const query = String(args.query || '').trim().toLowerCase();
+   const tag = String(args.tag || '').trim().toLowerCase();
+   const assets = await allAssets();
+@@ -86,7 +110,7 @@ actions.handle('search_assets', async (args = {}) => {
+   return { ok: true, output: { count: output.length, assets: output } };
+ });
+ 
+-actions.handle('get_asset', async (args = {}) => {
++registerAction('get_asset', async (args = {}) => {
+   const id = String(args.assetId || '').trim();
+   if (!id) throw new Error('assetId is required');
+   const assets = await allAssets();
+@@ -101,7 +125,7 @@ actions.handle('get_asset', async (args = {}) => {
+   };
+ });
+ 
+-actions.handle('create_asset', async (args = {}) => {
++registerAction('create_asset', async (args = {}) => {
+   const name = String(args.name || '').trim();
+   if (!name) throw new Error('name is required');
+   const tags = Array.isArray(args.tags)
+@@ -132,10 +156,11 @@ actions.handle('create_asset', async (args = {}) => {
+     headers: jsonHeaders,
+     body: JSON.stringify(asset),
+   });
++  await globalThis.__dumbassetsRefresh?.();
+   return { ok: true, output: created };
+ });
+ 
+-actions.handle('add_component', async (args = {}) => {
++registerAction('add_component', async (args = {}) => {
+   const assetId = String(args.assetId || '').trim();
+   const name = String(args.name || '').trim();
+   if (!assetId) throw new Error('assetId is required');
+@@ -169,10 +194,11 @@ actions.handle('add_component', async (args = {}) => {
+     headers: jsonHeaders,
+     body: JSON.stringify(component),
+   });
++  await globalThis.__dumbassetsRefresh?.();
+   return { ok: true, output: created };
+ });
+ 
+-actions.handle('add_tag', async (args = {}) => {
++registerAction('add_tag', async (args = {}) => {
+   const assetId = String(args.assetId || '').trim();
+   const tag = String(args.tag || '').trim();
+   if (!assetId) throw new Error('assetId is required');
+@@ -189,13 +215,13 @@ actions.handle('add_tag', async (args = {}) => {
+     headers: jsonHeaders,
+     body: JSON.stringify(asset),
+   });
++  await globalThis.__dumbassetsRefresh?.();
+   return { ok: true, output: { id: assetId, tags: updated.tags || tags } };
+ });
+ 
+ // Fetch an image over http(s), store it through the app's own upload endpoint,
+-// then attach the stored path to the asset. This is the agent equivalent of
+-// picking a photo in the edit dialog.
+-actions.handle('attach_photo', async (args = {}) => {
++// then attach the stored path to the asset.
++registerAction('attach_photo', async (args = {}) => {
+   const assetId = String(args.assetId || '').trim();
+   const url = String(args.url || '').trim();
+   if (!assetId) throw new Error('assetId is required');
+@@ -207,7 +233,7 @@ actions.handle('attach_photo', async (args = {}) => {
+   if (!response.ok) throw new Error(`could not fetch image: HTTP ${response.status}`);
+   const blob = await response.blob();
+   if (!blob.type.startsWith('image/')) throw new Error('url did not return an image');
+-  const filename = String(args.filename || 'photo').replace(/[^\w.-]+/g, '-');
++  const filename = String(args.filename || 'photo.png').replace(/[^\w.-]+/g, '-');
+   const form = new FormData();
+   form.append('photo', blob, filename);
+   const uploaded = await api('/api/upload/image', { method: 'POST', body: form });
+@@ -224,5 +250,104 @@ actions.handle('attach_photo', async (args = {}) => {
+     headers: jsonHeaders,
+     body: JSON.stringify(asset),
+   });
++  await globalThis.__dumbassetsRefresh?.();
++  return { ok: true, output: { assetId, path: file.path, fileInfo: file.fileInfo || {} } };
++});
++
++// Fetch a PDF or image receipt over http(s), upload via /api/upload/receipt,
++// and attach to the asset.
++registerAction('attach_receipt', async (args = {}) => {
++  const assetId = String(args.assetId || '').trim();
++  const url = String(args.url || '').trim();
++  if (!assetId) throw new Error('assetId is required');
++  if (!/^https?:\/\//i.test(url)) throw new Error('url must be http(s)');
++
++  const assets = await allAssets();
++  const asset = findAsset(assets, assetId);
++  const response = await fetch(url);
++  if (!response.ok) throw new Error(`could not fetch receipt: HTTP ${response.status}`);
++  const blob = await response.blob();
++  const contentType = (blob.type || '').toLowerCase();
++  const isPdf = contentType === 'application/pdf' || /\.pdf($|\?)/i.test(url) || /\.pdf$/i.test(String(args.filename || ''));
++  const isImage = contentType.startsWith('image/') || /\.(png|jpe?g|gif|webp)($|\?)/i.test(url);
++  if (!isPdf && !isImage) {
++    throw new Error('url did not return a PDF or image receipt');
++  }
++  const defaultName = isPdf ? 'receipt.pdf' : 'receipt.png';
++  const filename = String(args.filename || defaultName).replace(/[^\w.-]+/g, '-');
++  const form = new FormData();
++  form.append('receipt', blob, filename);
++  const uploaded = await api('/api/upload/receipt', { method: 'POST', body: form });
++  const file = uploaded && Array.isArray(uploaded.files) ? uploaded.files[0] : null;
++  if (!file || !file.path) throw new Error('upload returned no file');
++
++  asset.receiptPaths = Array.isArray(asset.receiptPaths) ? asset.receiptPaths : [];
++  asset.receiptInfo = Array.isArray(asset.receiptInfo) ? asset.receiptInfo : [];
++  asset.receiptPaths.push(file.path);
++  asset.receiptInfo.push(file.fileInfo || {});
++  if (!asset.receiptPath) asset.receiptPath = file.path;
++  await api(`/api/assets/${encodeURIComponent(assetId)}`, {
++    method: 'PUT',
++    headers: jsonHeaders,
++    body: JSON.stringify(asset),
++  });
++  await globalThis.__dumbassetsRefresh?.();
+   return { ok: true, output: { assetId, path: file.path, fileInfo: file.fileInfo || {} } };
+ });
++
++// Clone an existing asset's metadata (with serialNumber and attachments cleared).
++registerAction('duplicate_asset', async (args = {}) => {
++  const assetId = String(args.assetId || '').trim();
++  if (!assetId) throw new Error('assetId is required');
++  const assets = await allAssets();
++  const source = findAsset(assets, assetId);
++  const name = args.name ? String(args.name).trim() : `${source.name} (Copy)`;
++  if (!name) throw new Error('name cannot be empty');
++
++  const clone = {
++    name,
++    manufacturer: source.manufacturer || '',
++    modelNumber: source.modelNumber || '',
++    serialNumber: '',
++    purchaseDate: source.purchaseDate || '',
++    price: Number(source.price) || 0,
++    quantity: Number(source.quantity) || 1,
++    warranty: source.warranty ? { ...source.warranty } : { scope: '', expirationDate: '', isLifetime: false },
++    ...(source.secondaryWarranty ? { secondaryWarranty: { ...source.secondaryWarranty } } : {}),
++    link: source.link || '',
++    description: source.description || '',
++    notes: source.notes || '',
++    tags: Array.isArray(source.tags) ? [...source.tags] : [],
++    maintenanceEvents: Array.isArray(source.maintenanceEvents)
++      ? source.maintenanceEvents.map((ev) => ({ ...ev }))
++      : [],
++    photoPaths: [],
++    receiptPaths: [],
++    manualPaths: [],
++    photoInfo: [],
++    receiptInfo: [],
++    manualInfo: [],
++  };
++
++  const created = await api('/api/asset', {
++    method: 'POST',
++    headers: jsonHeaders,
++    body: JSON.stringify(clone),
++  });
++  await globalThis.__dumbassetsRefresh?.();
++  return { ok: true, output: created };
++});
++
++// Export all assets and components as JSON or CSV.
++registerAction('export_assets', async (args = {}) => {
++  const format = String(args.format || 'json').trim().toLowerCase();
++  if (format !== 'json' && format !== 'csv') {
++    throw new Error('format must be "json" or "csv"');
++  }
++  if (format === 'csv') {
++    const content = await api('/api/export/csv');
++    return { ok: true, output: { format: 'csv', content } };
++  }
++  const data = await api('/api/export/json');
++  return { ok: true, output: data };
++});
+diff --git a/public/index.html b/public/index.html
+index 0da0ec0..ec1ba07 100644
+--- a/public/index.html
++++ b/public/index.html
+@@ -94,15 +94,16 @@
+                     <div class="button-container">
+                         <button id="addAssetBtn" class="action-button">Add Asset</button>
+                         <button id="importAssetsBtn" class="action-button">Import Assets</button>
++                        <button id="exportCsvBtn" class="action-button" aria-label="Export CSV">Export CSV</button>
+                     </div>
+                     <div class="sort-container">
+-                        <button id="sortNameBtn" class="sort-button" data-sort="name" data-direction="asc">
++                        <button id="sortNameBtn" class="sort-button" data-sort="name" data-direction="asc" aria-label="Sort by name">
+                             <span>Ab</span>
+                             <svg class="sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                 <path d="M18 15l-6-6-6 6"/>
+                             </svg>
+                         </button>
+-                        <button id="sortWarrantyBtn" class="sort-button" data-sort="warranty" data-direction="asc">
++                        <button id="sortWarrantyBtn" class="sort-button" data-sort="warranty" data-direction="asc" aria-label="Sort by warranty expiration">
+                             <svg class="calendar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                 <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+                                 <line x1="16" y1="2" x2="16" y2="6"/>
+@@ -113,7 +114,7 @@
+                                 <path d="M18 15l-6-6-6 6"/>
+                             </svg>
+                         </button>
+-                        <button id="clearFiltersBtn" class="sort-button clear-filters" title="Clear all filters">
++                        <button id="clearFiltersBtn" class="sort-button clear-filters" title="Clear all filters" aria-label="Clear all filters">
+                             <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                                 <circle cx="12" cy="12" r="10" />
+                                 <line x1="15" y1="9" x2="9" y2="15" />
+@@ -121,6 +122,7 @@
+                             </svg>
+                         </button>
+                     </div>
++                    <div id="portfolioSummary" class="portfolio-summary" aria-label="Portfolio summary"></div>
+                     <div class="asset-list" id="assetList">
+                         <!-- Assets will be listed here dynamically -->
+                         <div class="empty-state">
+@@ -866,6 +868,20 @@
+     <div class="dumbware-credit">
+         Built by <a href="https://dumbware.io" target="_blank" rel="noopener noreferrer">DumbWare</a>
+     </div>
++    <div id="confirmDialog" class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirmDialogTitle" hidden>
++        <div class="modal-content confirm-dialog-content">
++            <div class="modal-header">
++                <h2 id="confirmDialogTitle" class="modal-title">Confirm Action</h2>
++            </div>
++            <div class="confirm-dialog-body">
++                <p id="confirmDialogMessage"></p>
++            </div>
++            <div class="form-actions confirm-dialog-actions">
++                <button type="button" id="confirmDialogCancel" class="cancel-btn">Cancel</button>
++                <button type="button" id="confirmDialogOk" class="delete-confirm-button">Confirm</button>
++            </div>
++        </div>
++    </div>
+     <div id="toast-container" class="toast-container"></div>
+     <script src="pin-gate.js"></script>
+     <script src="script.js" type="module"></script>
+diff --git a/public/managers/globalHandlers.js b/public/managers/globalHandlers.js
+index 954bf89..69d53c5 100644
+--- a/public/managers/globalHandlers.js
++++ b/public/managers/globalHandlers.js
+@@ -16,6 +16,67 @@ export class GlobalHandlers {
+     globalThis.logError = this.logError.bind(this);
+     // Expose getApiBaseUrl globally to provide a centralized way to retrieve the base API URL.
+     globalThis.getApiBaseUrl = this.getApiBaseUrl.bind(this);
++    // Expose in-page confirm dialog for Dopame OS (where native confirm() returns false).
++    globalThis.showConfirmDialog = this.showConfirmDialog.bind(this);
++  }
++
++  showConfirmDialog(message, options = {}) {
++    const dialog = document.getElementById('confirmDialog');
++    const titleEl = document.getElementById('confirmDialogTitle');
++    const messageEl = document.getElementById('confirmDialogMessage');
++    const cancelBtn = document.getElementById('confirmDialogCancel');
++    const okBtn = document.getElementById('confirmDialogOk');
++
++    if (!dialog || !titleEl || !messageEl || !cancelBtn || !okBtn) {
++      return Promise.resolve(false);
++    }
++
++    titleEl.textContent = options.title || 'Confirm Action';
++    messageEl.textContent = message || 'Are you sure?';
++    cancelBtn.textContent = options.cancelText || 'Cancel';
++    okBtn.textContent = options.confirmText || 'Confirm';
++
++    return new Promise((resolve) => {
++      let settled = false;
++
++      const cleanup = () => {
++        cancelBtn.removeEventListener('click', onCancel);
++        okBtn.removeEventListener('click', onConfirm);
++        dialog.removeEventListener('click', onBackdropClick);
++        document.removeEventListener('keydown', onKeyDown, true);
++      };
++
++      const finish = (result) => {
++        if (settled) return;
++        settled = true;
++        cleanup();
++        dialog.hidden = true;
++        dialog.style.display = 'none';
++        resolve(result);
++      };
++
++      const onCancel = () => finish(false);
++      const onConfirm = () => finish(true);
++      const onBackdropClick = (e) => {
++        if (e.target === dialog) finish(false);
++      };
++      const onKeyDown = (e) => {
++        if (e.key === 'Escape') {
++          e.preventDefault();
++          e.stopPropagation();
++          finish(false);
++        }
++      };
++
++      cancelBtn.addEventListener('click', onCancel);
++      okBtn.addEventListener('click', onConfirm);
++      dialog.addEventListener('click', onBackdropClick);
++      document.addEventListener('keydown', onKeyDown, true);
++
++      dialog.hidden = false;
++      dialog.style.display = 'flex';
++      okBtn.focus();
++    });
+   }
+ 
+   async validateResponse(response) { // Validate the response from fetch requests
+diff --git a/public/script.js b/public/script.js
+index 0ca891c..5e02657 100644
+--- a/public/script.js
++++ b/public/script.js
+@@ -25,6 +25,7 @@ import {
+     updateListState,
+     updateDashboardFilter as updateListDashboardFilter,
+     updateSort,
++    clearWarrantyQuickFilter,
+     renderAssetList,
+     sortAssets,
+     // Import file preview renderer
+@@ -56,6 +57,9 @@ document.addEventListener('DOMContentLoaded', () => {
+     // Local function to update dashboard filter and keep modules in sync
+     function updateDashboardFilter(filter) {
+         dashboardFilter = filter || 'all';
++        if (!filter || filter === 'all') {
++            clearWarrantyQuickFilter();
++        }
+         updateListDashboardFilter(filter);
+     }
+ 
+@@ -188,6 +192,7 @@ document.addEventListener('DOMContentLoaded', () => {
+             openSubAssetModal: (subAsset = null, parentId = null, parentSubId = null) => modalManager.openSubAssetModal(subAsset, parentId, parentSubId),
+             deleteAsset,
+             deleteSubAsset,
++            onDuplicateAsset: duplicateAsset,
+             createSubAssetElement,
+             handleSidebarNav,
+             renderSubAssets,
+@@ -301,6 +306,24 @@ document.addEventListener('DOMContentLoaded', () => {
+         setupDragIcons();
+         addShortcutEventListeners();
+ 
++        // Expose refresh hook for actions.js so Manager AI updates reflect in live UI
++        globalThis.__dumbassetsRefresh = async () => {
++            await refreshAllData();
++            if (selectedAssetId) {
++                const stillExists = assets.some(a => a.id === selectedAssetId);
++                if (stillExists) {
++                    renderAssetDetails(selectedAssetId, false);
++                } else {
++                    selectedAssetId = null;
++                    selectedSubAssetId = null;
++                    updateSelectedIds(null, null);
++                    dashboardManager?.renderDashboard(false);
++                }
++            } else {
++                dashboardManager?.renderDashboard(false);
++            }
++        };
++
+         // Service Worker is not available on Dopame OS (no caching layer needed).
+     }
+     // Initialize the application
+@@ -579,7 +602,11 @@ document.addEventListener('DOMContentLoaded', () => {
+     }
+ 
+     async function deleteAsset(assetId) {
+-        if (!confirm('Are you sure you want to delete this asset? This will also delete all its components.')) {
++        const confirmed = await globalThis.showConfirmDialog(
++            'Are you sure you want to delete this asset? This will also delete all its components.',
++            { title: 'Delete Asset', confirmText: 'Confirm' }
++        );
++        if (!confirmed) {
+             return;
+         }
+         
+@@ -593,6 +620,8 @@ document.addEventListener('DOMContentLoaded', () => {
+             const responseValidation = await globalThis.validateResponse(response);
+             if (responseValidation.errorMessage) throw new Error(responseValidation.errorMessage);
+ 
++            selectedAssetId = null;
++            selectedSubAssetId = null;
+             updateSelectedIds(null, null);
+             await refreshAllData();
+             dashboardManager.renderDashboard();
+@@ -602,8 +631,68 @@ document.addEventListener('DOMContentLoaded', () => {
+         }
+     }
+ 
++    async function duplicateAsset(asset) {
++        if (!asset) return;
++        try {
++            const apiBaseUrl = globalThis.getApiBaseUrl();
++            const clonedAsset = {
++                name: `${asset.name} (Copy)`,
++                manufacturer: asset.manufacturer || '',
++                modelNumber: asset.modelNumber || '',
++                serialNumber: '',
++                purchaseDate: asset.purchaseDate || '',
++                price: asset.price ?? 0,
++                quantity: asset.quantity || 1,
++                warranty: asset.warranty ? { ...asset.warranty } : { scope: '', expirationDate: '', isLifetime: false },
++                ...(asset.secondaryWarranty ? { secondaryWarranty: { ...asset.secondaryWarranty } } : {}),
++                link: asset.link || '',
++                url: asset.url || '',
++                location: asset.location || '',
++                currency: asset.currency || '',
++                description: asset.description || '',
++                notes: asset.notes || '',
++                tags: Array.isArray(asset.tags) ? [...asset.tags] : [],
++                maintenanceEvents: Array.isArray(asset.maintenanceEvents)
++                    ? asset.maintenanceEvents.map(ev => ({ ...ev }))
++                    : [],
++                photoPath: null,
++                receiptPath: null,
++                manualPath: null,
++                photoPaths: [],
++                receiptPaths: [],
++                manualPaths: [],
++                photoInfo: [],
++                receiptInfo: [],
++                manualInfo: []
++            };
++
++            const response = await fetch(`${apiBaseUrl}/api/asset`, {
++                method: 'POST',
++                headers: { 'Content-Type': 'application/json' },
++                body: JSON.stringify(clonedAsset),
++                credentials: 'include'
++            });
++            const responseValidation = await globalThis.validateResponse(response);
++            if (responseValidation.errorMessage) throw new Error(responseValidation.errorMessage);
++
++            const createdAsset = await response.json();
++            selectedAssetId = createdAsset.id;
++            selectedSubAssetId = null;
++            await refreshAllData();
++            updateSelectedIds(createdAsset.id, null);
++            renderAssetDetails(createdAsset.id, false);
++            globalThis.toaster.show('Asset duplicated successfully!');
++        } catch (error) {
++            globalThis.logError('Error duplicating asset:', error.message);
++        }
++    }
++
+     async function deleteSubAsset(subAssetId) {
+-        if (!confirm('Are you sure you want to delete this component? This will also delete any sub-components.')) {
++        const confirmed = await globalThis.showConfirmDialog(
++            'Are you sure you want to delete this component? This will also delete any sub-components.',
++            { title: 'Delete Component', confirmText: 'Confirm' }
++        );
++        if (!confirmed) {
+             return;
+         }
+         
+@@ -1495,6 +1584,38 @@ document.addEventListener('DOMContentLoaded', () => {
+                 modalManager.openAssetModal();
+             });
+         }
++        // Set up export CSV button
++        const exportCsvBtn = document.getElementById('exportCsvBtn');
++        if (exportCsvBtn) {
++            exportCsvBtn.addEventListener('click', async () => {
++                setButtonLoading(exportCsvBtn, true);
++                try {
++                    const apiBaseUrl = globalThis.getApiBaseUrl();
++                    const response = await fetch(`${apiBaseUrl}/api/export/csv`, {
++                        credentials: 'include'
++                    });
++                    const responseValidation = await globalThis.validateResponse(response);
++                    if (responseValidation.errorMessage) throw new Error(responseValidation.errorMessage);
++
++                    const csvText = await response.text();
++                    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
++                    const url = URL.createObjectURL(blob);
++                    const link = document.createElement('a');
++                    link.href = url;
++                    link.download = 'dumbassets-export.csv';
++                    link.style.display = 'none';
++                    document.body.appendChild(link);
++                    link.click();
++                    document.body.removeChild(link);
++                    setTimeout(() => URL.revokeObjectURL(url), 1000);
++                    globalThis.toaster?.show('Assets exported to CSV!');
++                } catch (error) {
++                    globalThis.logError('Failed to export CSV:', error.message);
++                } finally {
++                    setButtonLoading(exportCsvBtn, false);
++                }
++            });
++        }
+         // Set up sort buttons   
+         if (sortNameBtn) {
+             sortNameBtn.addEventListener('click', () => {
+diff --git a/public/styles.css b/public/styles.css
+index fcb601a..21e7c92 100644
+--- a/public/styles.css
++++ b/public/styles.css
+@@ -1138,7 +1138,8 @@ input[type="date"][data-has-value="true"] {
+ 
+ .button-container {
+     display: flex;
+-    gap: 10px;
++    flex-wrap: wrap;
++    gap: 8px;
+     padding: 10px;
+     border-bottom: var(--app-border);
+     background-color: var(--background-color);
+@@ -3648,3 +3649,118 @@ body.locked > main {
+     border-color: var(--primary);
+     color: var(--primary);
+ }
++
++[hidden] {
++    display: none !important;
++}
++
++/* --- In-page Confirm Dialog (Dopame OS replacement for window.confirm) --- */
++.confirm-modal {
++    z-index: 6000;
++    align-items: center;
++    justify-content: center;
++    padding: 1rem;
++}
++
++.confirm-dialog-content {
++    max-width: 420px;
++    width: 100%;
++    margin: 0;
++}
++
++.confirm-dialog-body {
++    padding: 1rem 0;
++    color: var(--text-color);
++    line-height: 1.5;
++}
++
++.confirm-dialog-actions {
++    display: flex;
++    justify-content: flex-end;
++    gap: 0.75rem;
++    margin-top: 0.5rem;
++}
++
++.delete-confirm-button {
++    padding: 0.6rem 1.25rem;
++    border: none;
++    border-radius: var(--app-border-radius);
++    background-color: var(--error-color);
++    color: #ffffff;
++    font-weight: 600;
++    cursor: pointer;
++    transition: opacity 0.2s ease;
++}
++
++.delete-confirm-button:hover,
++.delete-confirm-button:focus-visible {
++    opacity: 0.9;
++    outline: 2px solid var(--error-color);
++    outline-offset: 2px;
++}
++
++/* --- Portfolio Summary & Warranty Alert Bar --- */
++.portfolio-summary {
++    padding: 0.6rem 0.75rem;
++    border-bottom: var(--app-border);
++    background: var(--hover-color);
++    display: flex;
++    flex-direction: column;
++    gap: 0.45rem;
++}
++
++.portfolio-summary-stats {
++    display: flex;
++    justify-content: space-between;
++    align-items: center;
++    font-size: 0.8rem;
++    font-weight: 600;
++    color: var(--text-color);
++}
++
++.portfolio-summary-chips {
++    display: flex;
++    flex-wrap: wrap;
++    gap: 0.375rem;
++}
++
++.portfolio-filter-chip {
++    border: 1px solid var(--border);
++    border-radius: 999px;
++    background: var(--container);
++    color: var(--text-color);
++    font: inherit;
++    font-size: 0.75rem;
++    padding: 0.2rem 0.55rem;
++    cursor: pointer;
++    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
++}
++
++.portfolio-filter-chip:hover,
++.portfolio-filter-chip:focus-visible {
++    border-color: var(--primary-color);
++    color: var(--primary-color);
++}
++
++.portfolio-filter-chip.active,
++.portfolio-filter-chip[aria-pressed="true"] {
++    background: var(--primary-color);
++    border-color: var(--primary-color);
++    color: #ffffff;
++}
++
++/* --- Duplicate Asset Button --- */
++.asset-actions .duplicate-asset-btn svg {
++    stroke: var(--secondary-color);
++    width: 20px;
++    height: 20px;
++}
++
++.asset-actions .duplicate-asset-btn:hover {
++    background-color: rgba(16, 185, 129, 0.35);
++    box-shadow: 0 0 5px rgb(16, 185, 129);
++}
++
++.asset-actions .duplicate-asset-btn:hover svg {
++    stroke: #fff;
++}
+diff --git a/server.js b/server.js
+index baf658b..e1d9acf 100644
+--- a/server.js
++++ b/server.js
+@@ -102,15 +102,46 @@ const BASE_PATH = (() => {
+     }
+ })();
+ const projectName = packageJson.name.toUpperCase().replace(/-/g, '_');
+-// Dopame OS runs this as a single-user app, so PIN protection is off by
+-// default: the app is usable (and callable by the operator's assistant) right
+-// after install. Set DUMBASSETS_PIN in the environment to turn it back on; the
+-// in-page gate in public/pin-gate.js handles the unlock without navigating.
+-const PIN = process.env.DUMBASSETS_PIN || '';
+-if (!PIN || PIN.trim() === '') {
++// Dopame OS runs this as a single-user app with a default 4-digit PIN (1234).
++// Set DUMBASSETS_PIN in the environment to override or disable (""), or configure
++// security.pin in DATA_DIR/settings.json. The in-page gate in public/pin-gate.js
++// handles unlock without navigating, and approved Manager AI actions bypass the
++// UI gate via the X-DumbAssets-Action header.
++const DEFAULT_PIN = '1234';
++
++function loadSettings() {
++    const settingsPath = path.join(DATA_DIR, 'settings.json');
++    try {
++        if (!fs.existsSync(settingsPath)) return {};
++        const raw = fs.readFileSync(settingsPath, 'utf8');
++        const parsed = JSON.parse(raw);
++        return parsed && typeof parsed === 'object' ? parsed : {};
++    } catch (err) {
++        debugLog('Failed to read settings.json:', err.message);
++        return {};
++    }
++}
++
++function getActivePin() {
++    if (process.env.DUMBASSETS_PIN !== undefined) {
++        return String(process.env.DUMBASSETS_PIN).trim();
++    }
++    const settings = loadSettings();
++    if (settings.security && typeof settings.security.pin === 'string') {
++        return settings.security.pin.trim();
++    }
++    return DEFAULT_PIN;
++}
++
++function isActionRequest(req) {
++    return req.get('X-DumbAssets-Action') === '1';
++}
++
++const initialPin = getActivePin();
++if (!initialPin) {
+     debugLog('PIN protection is disabled');
+ } else {
+-    debugLog('PIN protection is enabled, PIN length:', PIN.length);
++    debugLog('PIN protection is enabled, PIN length:', initialPin.length);
+ }
+ 
+ // --- BRUTE FORCE PROTECTION ---
+@@ -192,10 +223,11 @@ function getBaseUrl(req) {
+ // the auth middleware: an unauthenticated 401 would trip the client's redirect
+ // handler, and a redirect would drop the session cookie on Dopame OS.
+ app.get(BASE_PATH + '/api/auth-status', (req, res) => {
++    const activePin = getActivePin();
+     const pinCookie = req.cookies[`${projectName}_PIN`];
+-    const authenticated = !PIN || PIN.trim() === ''
++    const authenticated = !activePin
+         || !!req.session.authenticated
+-        || verifyPin(PIN, pinCookie);
++        || verifyPin(activePin, pinCookie);
+     res.json({ authenticated });
+ });
+ 
+@@ -233,6 +265,11 @@ app.use(BASE_PATH, (req, res, next) => {
+         return next();
+     }
+ 
++    // Approved Manager AI actions can operate even before UI PIN unlock.
++    if (isActionRequest(req)) {
++        return next();
++    }
++
+     // For all other paths, apply both origin validation and auth middleware
+     originValidationMiddleware(req, res, () => {
+         authMiddleware(req, res, () => {
+@@ -252,17 +289,19 @@ function verifyPin(storedPin, providedPin) {
+ 
+ // --- AUTH MIDDLEWARE ---
+ function authMiddleware(req, res, next) {
++    const activePin = getActivePin();
+     debugLog('Auth check for path:', req.path, 'Method:', req.method);
+-    if (!PIN || PIN.trim() === '') return next();
++    if (!activePin) return next();
++    if (isActionRequest(req)) return next();
+ 
+     const pinCookie = req.cookies[`${projectName}_PIN`];
+-    if (req.session.authenticated || verifyPin(PIN, pinCookie)) {
++    if (req.session.authenticated || verifyPin(activePin, pinCookie)) {
+         debugLog('Auth successful - Valid cookie found');
+         req.session.authenticated = true;
+         return next();
+     }
+ 
+-    if (req.path.startsWith('/api/') || req.xhr) {
++    if (req.originalUrl.startsWith(BASE_PATH + '/api/') || req.originalUrl.startsWith('/api/') || req.path.startsWith('/api/') || req.xhr) {
+         req.session.authenticated = false;
+         // Return JSON error for API requests
+         return res.status(401).json({ 
+@@ -353,8 +392,9 @@ app.get(BASE_PATH + "/asset-manifest.json", (req, res) => {
+ 
+ // Unprotected routes and files (accessible without login)
+ app.get(BASE_PATH + '/login', (req, res) => {
++    const activePin = getActivePin();
+     // If no PIN is set, redirect to return URL or main page (preserving any asset parameters)
+-    if (!PIN || PIN.trim() === '') {
++    if (!activePin) {
+         const returnTo = req.query.returnTo || (BASE_PATH + '/');
+         debugLog('No PIN set, redirecting to:', returnTo);
+         return res.redirect(returnTo);
+@@ -377,15 +417,17 @@ app.get(BASE_PATH + '/login', (req, res) => {
+ });
+ 
+ app.get(BASE_PATH + '/pin-length', (req, res) => {
+-    if (!PIN || PIN.trim() === '') return res.json({ length: 0 });
+-    res.json({ length: PIN.length });
++    const activePin = getActivePin();
++    if (!activePin) return res.json({ length: 0 });
++    res.json({ length: activePin.length });
+ });
+ 
+ app.post(BASE_PATH + '/verify-pin', (req, res) => {
++    const activePin = getActivePin();
+     debugLog('PIN verification attempt from IP:', req.ip);
+     
+     // If no PIN is set, authentication is successful
+-    if (!PIN || PIN.trim() === '') {
++    if (!activePin) {
+         debugLog('PIN verification bypassed - No PIN configured');
+         req.session.authenticated = true;
+         
+@@ -418,7 +460,7 @@ app.post(BASE_PATH + '/verify-pin', (req, res) => {
+     }
+ 
+     // Verify PIN first
+-    const isPinValid = verifyPin(PIN, pin);
++    const isPinValid = verifyPin(activePin, pin);
+     if (isPinValid) {
+         debugLog('PIN verification successful');
+         // Reset attempts on successful login
+@@ -478,7 +520,10 @@ app.use(BASE_PATH + '/Manuals', express.static(path.join(DATA_DIR, 'Manuals')));
+ // Protected API routes
+ app.use('/api', (req, res, next) => {
+     console.log(`API Request: ${req.method} ${req.path}`);
+-    next();
++    if (isActionRequest(req)) return next();
++    const activePin = getActivePin();
++    if (!activePin) return next();
++    return authMiddleware(req, res, next);
+ });
+ 
+ // --- ASSET MANAGEMENT (existing code preserved) ---
+@@ -1162,11 +1207,32 @@ const uploadImage = multer({
+     }
+ });
+ 
++function hasPdfSignature(file) {
++    const type = (file.mimetype || '').toLowerCase();
++    if (type === 'application/pdf') return true;
++    if (type && type !== 'application/octet-stream') return false;
++    return path.extname(file.originalname || '').toLowerCase() === '.pdf';
++}
++
++function hasManualSignature(file) {
++    const type = (file.mimetype || '').toLowerCase();
++    const allowedTypes = [
++        'application/pdf',
++        'application/msword',
++        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
++        'text/markdown',
++        'text/plain',
++    ];
++    if (allowedTypes.includes(type)) return true;
++    if (type && type !== 'application/octet-stream') return false;
++    return ['.pdf', '.doc', '.docx', '.md', '.txt']
++        .includes(path.extname(file.originalname || '').toLowerCase());
++}
++
+ const uploadReceipt = multer({
+     storage: receiptStorage,
+     fileFilter: (req, file, cb) => {
+-        const type = (file.mimetype || '').toLowerCase();
+-        if (hasImageSignature(file) || type === 'application/pdf') {
++        if (hasImageSignature(file) || hasPdfSignature(file)) {
+             cb(null, true);
+         } else {
+             cb(new Error('Only image and PDF files are allowed'));
+@@ -1177,17 +1243,10 @@ const uploadReceipt = multer({
+ const uploadManual = multer({ 
+     storage: manualStorage,
+     fileFilter: (req, file, cb) => {
+-        const allowedTypes = [
+-            'application/pdf',
+-            'application/msword',
+-            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+-            'text/markdown',
+-            'text/plain',
+-        ];
+-        if (allowedTypes.includes(file.mimetype)) {
++        if (hasManualSignature(file)) {
+             cb(null, true);
+         } else {
+-            cb(new Error('Only PDF, DOC, and DOCX files are allowed'));
++            cb(new Error('Only PDF, DOC, DOCX, MD, and TXT files are allowed'));
+         }
+     }
+ });
+@@ -1398,11 +1457,102 @@ app.post('/api/import-assets', upload.single('file'), (req, res) => {
+     }
+ });
+ 
++function escapeCsvField(value) {
++    if (value === null || value === undefined) return '';
++    const str = String(value);
++    if (/[",\r\n]/.test(str)) {
++        return `"${str.replace(/"/g, '""')}"`;
++    }
++    return str;
++}
++
++// Export all assets and components as RFC-4180 CSV
++app.get('/api/export/csv', (req, res) => {
++    try {
++        const assets = readJsonFile(assetsFilePath);
++        const subAssets = readJsonFile(subAssetsFilePath);
++        const header = [
++            'id', 'type', 'parentId', 'name', 'manufacturer', 'modelNumber',
++            'serialNumber', 'purchaseDate', 'price', 'quantity',
++            'warrantyExpiration', 'tags', 'description'
++        ];
++        const rows = [header.join(',')];
++
++        assets.forEach(asset => {
++            const row = [
++                asset.id || '',
++                'asset',
++                '',
++                asset.name || '',
++                asset.manufacturer || '',
++                asset.modelNumber || '',
++                asset.serialNumber || '',
++                asset.purchaseDate || '',
++                asset.price ?? '',
++                asset.quantity || 1,
++                asset.warranty?.isLifetime ? 'Lifetime' : (asset.warranty?.expirationDate || ''),
++                Array.isArray(asset.tags) ? asset.tags.join('; ') : '',
++                asset.description || asset.notes || ''
++            ];
++            rows.push(row.map(escapeCsvField).join(','));
++        });
++
++        subAssets.forEach(sub => {
++            const row = [
++                sub.id || '',
++                sub.parentSubId ? 'subcomponent' : 'component',
++                sub.parentId || '',
++                sub.name || '',
++                sub.manufacturer || '',
++                sub.modelNumber || '',
++                sub.serialNumber || '',
++                sub.purchaseDate || '',
++                sub.purchasePrice ?? sub.price ?? '',
++                sub.quantity || 1,
++                sub.warranty?.isLifetime ? 'Lifetime' : (sub.warranty?.expirationDate || ''),
++                Array.isArray(sub.tags) ? sub.tags.join('; ') : '',
++                sub.description || sub.notes || ''
++            ];
++            rows.push(row.map(escapeCsvField).join(','));
++        });
++
++        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
++        res.setHeader('Content-Disposition', 'attachment; filename="dumbassets-export.csv"');
++        res.send(rows.join('\r\n'));
++    } catch (err) {
++        console.error('CSV export error:', err);
++        res.status(500).json({ error: 'Failed to export CSV' });
++    }
++});
++
++// Export all assets and components as JSON
++app.get('/api/export/json', (req, res) => {
++    try {
++        const assets = readJsonFile(assetsFilePath);
++        const subAssets = readJsonFile(subAssetsFilePath);
++        res.setHeader('Content-Type', 'application/json; charset=utf-8');
++        res.setHeader('Content-Disposition', 'attachment; filename="dumbassets-export.json"');
++        res.json({
++            exportedAt: new Date().toISOString(),
++            assetCount: assets.length,
++            componentCount: subAssets.length,
++            assets,
++            components: subAssets
++        });
++    } catch (err) {
++        console.error('JSON export error:', err);
++        res.status(500).json({ error: 'Failed to export JSON' });
++    }
++});
++
+ // Get all settings
+ app.get('/api/settings', (req, res) => {
+     try {
+         const appSettings = getAppSettings();
+-        res.json(appSettings);
++        const safeSettings = { ...appSettings };
++        delete safeSettings.security;
++        safeSettings.pinConfigured = Boolean(getActivePin());
++        res.json(safeSettings);
+     } catch (err) {
+         res.status(500).json({ error: 'Failed to load settings' });
+     }
+@@ -1412,12 +1562,35 @@ app.get('/api/settings', (req, res) => {
+ app.post('/api/settings', (req, res) => {
+     try {
+         const config = getAppSettings();
+-        // Update settings with the new values
+-        const updatedConfig = { ...config, ...req.body };
++        const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
++        const incomingSecurity = body.security;
++        delete body.security;
+ 
++        // Update config.json (UI/notification settings) without storing raw PIN there
++        const updatedConfig = { ...config, ...body };
++        delete updatedConfig.security;
+         const configPath = path.join(DATA_DIR, 'config.json');
++        ensureDirectoryExists(DATA_DIR);
+         fs.writeFileSync(configPath, JSON.stringify(updatedConfig, null, 2));
+-        res.json({ success: true });
++
++        // Persist security.pin in DATA_DIR/settings.json when provided
++        const settingsPath = path.join(DATA_DIR, 'settings.json');
++        const existingSettings = loadSettings();
++        const updatedSettings = {
++            ...existingSettings,
++            ...body
++        };
++        if (incomingSecurity && typeof incomingSecurity === 'object') {
++            updatedSettings.security = {
++                ...(existingSettings.security || {}),
++                ...(typeof incomingSecurity.pin === 'string'
++                    ? { pin: incomingSecurity.pin.trim() }
++                    : {})
++            };
++        }
++        fs.writeFileSync(settingsPath, JSON.stringify(updatedSettings, null, 2));
++
++        res.json({ success: true, pinConfigured: Boolean(getActivePin()) });
+     } catch (err) {
+         res.status(500).json({ error: 'Failed to save settings' });
+     }
+@@ -1589,7 +1762,7 @@ app.listen(PORT, () => {
+     debugLog('Server Configuration:', {
+         port: PORT,
+         basePath: BASE_PATH,
+-        pinProtection: !!PIN,
++        pinProtection: !!getActivePin(),
+         nodeEnv: NODE_ENV,
+         debug: DEBUG,
+         version: VERSION,
+diff --git a/src/services/fileUpload/fileUploader.js b/src/services/fileUpload/fileUploader.js
+index f9e6a28..68a31cf 100644
+--- a/src/services/fileUpload/fileUploader.js
++++ b/src/services/fileUpload/fileUploader.js
+@@ -182,8 +182,12 @@ function setupFileInputPreview(inputId, previewId, isDocument = false, fileType
+             }
+             
+             // Set up delete handler
+-            const deleteHandler = () => {
+-                if (confirm(`Are you sure you want to delete this ${docType}?`)) {
++            const deleteHandler = async () => {
++                const confirmed = await globalThis.showConfirmDialog(
++                    `Are you sure you want to delete this ${docType}?`,
++                    { title: 'Delete File', confirmText: 'Confirm' }
++                );
++                if (confirmed) {
+                     removeFile(file);
+                 }
+             };
+@@ -197,8 +201,12 @@ function setupFileInputPreview(inputId, previewId, isDocument = false, fileType
+             const reader = new FileReader();
+             reader.onload = (e) => {
+                 // Set up delete handler
+-                const deleteHandler = () => {
+-                    if (confirm('Are you sure you want to delete this image?')) {
++                const deleteHandler = async () => {
++                    const confirmed = await globalThis.showConfirmDialog(
++                        'Are you sure you want to delete this image?',
++                        { title: 'Delete Image', confirmText: 'Confirm' }
++                    );
++                    if (confirmed) {
+                         removeFile(file);
+                     }
+                 };
+@@ -518,19 +526,16 @@ function setupDragAndDrop() {
+                 if (invalidFiles > 0) {
+                     if (validFiles > 0) {
+                         const fileText = acceptsMultiple ? 'file(s)' : 'file';
+-                        globalThis.toaster?.show(`${validFiles} valid ${fileText} added. ${invalidFiles} file(s) were invalid or duplicate and were skipped.`, 'error') ||
+-                        alert(`${validFiles} valid ${fileText} added. ${invalidFiles} file(s) were invalid or duplicate and were skipped.`);
++                        globalThis.toaster?.show(`${validFiles} valid ${fileText} added. ${invalidFiles} file(s) were invalid or duplicate and were skipped.`, 'error');
+                     } else {
+                         const message = acceptsMultiple
+                             ? 'Invalid file type(s) or duplicate files. Please upload supported, non-duplicate files.'
+                             : 'Invalid file type. Please upload a supported file.';
+-                        if (globalThis.toaster) globalThis.toaster.show(message, 'error');
+-                        else alert(message);
++                        globalThis.toaster?.show(message, 'error');
+                     }
+                 } else if (validFiles > 1 && !acceptsMultiple) {
+                     // User dropped multiple files on a single-file input
+-                    if (globalThis.toaster) globalThis.toaster?.show('Only one file allowed. The first valid file was selected.', 'error');
+-                    else alert('Only one file allowed. The first valid file was selected.');
++                    globalThis.toaster?.show('Only one file allowed. The first valid file was selected.', 'error');
+                 }
+             }
+         }
+diff --git a/src/services/fileUpload/utils.js b/src/services/fileUpload/utils.js
+index 8589642..a10205f 100644
+--- a/src/services/fileUpload/utils.js
++++ b/src/services/fileUpload/utils.js
+@@ -11,13 +11,21 @@
+  */
+ export function validateFileType(file, acceptString) {
+     if (!file || !acceptString) return false;
+-    
+-    const acceptedTypes = acceptString.split(',').map(type => type.trim());
+-    const fileType = file.type;
+-    const fileExtension = '.' + file.name.split('.').pop().toLowerCase();
+-    
++
++    const acceptedTypes = acceptString.split(',').map(type => type.trim().toLowerCase());
++    const fileType = (file.type || '').toLowerCase();
++    const isGenericType = !fileType || fileType === 'application/octet-stream';
++    const lastDot = (file.name || '').lastIndexOf('.');
++    const fileExtension = lastDot !== -1 ? file.name.slice(lastDot).toLowerCase() : '';
++    const imageExtensions = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.avif', '.heic'];
++
+     return acceptedTypes.some(type => {
+-        if (type === 'image/*') return fileType.startsWith('image/');
++        if (type === 'image/*') {
++            return fileType.startsWith('image/') || (isGenericType && imageExtensions.includes(fileExtension));
++        }
++        if (type === 'application/pdf') {
++            return fileType === 'application/pdf' || (isGenericType && fileExtension === '.pdf');
++        }
+         if (type.includes('*')) return fileType.startsWith(type.replace('*', ''));
+         return type === fileType || type === fileExtension;
+     });
+diff --git a/src/services/render/assetRenderer.js b/src/services/render/assetRenderer.js
+index e929683..aae9c3c 100644
+--- a/src/services/render/assetRenderer.js
++++ b/src/services/render/assetRenderer.js
+@@ -13,6 +13,7 @@ let openAssetModal;
+ let openSubAssetModal;
+ let deleteAsset;
+ let deleteSubAsset;
++let onDuplicateAsset;
+ let createSubAssetElement;
+ let handleSidebarNav;
+ let renderSubAssets;
+@@ -47,6 +48,7 @@ function initRenderer(config) {
+     openSubAssetModal = config.openSubAssetModal;
+     deleteAsset = config.deleteAsset;
+     deleteSubAsset = config.deleteSubAsset;
++    onDuplicateAsset = config.onDuplicateAsset;
+     createSubAssetElement = config.createSubAssetElement;
+     handleSidebarNav = config.handleSidebarNav;
+     renderSubAssets = config.renderSubAssets;
+@@ -462,14 +464,15 @@ function renderAssetDetails(assetId, isSubAsset = false) {
+                     </div>
+                 </div>
+                 <div class="asset-actions">
+-                    ${isSub ? `<button class="back-to-parent-btn" title="Back to Parent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>` : ''}
+-                    <button class="copy-link-btn" data-id="${asset.id}" data-parent-id="${asset.parentId || ''}" title="Copy Link">
++                    ${isSub ? `<button class="back-to-parent-btn" title="Back to Parent" aria-label="Back to Parent"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg></button>` : ''}
++                    <button class="copy-link-btn" data-id="${asset.id}" data-parent-id="${asset.parentId || ''}" title="Copy Link" aria-label="Copy Link">
+                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                     </button>
+-                    <button class="edit-asset-btn" data-id="${asset.id}" title="Edit">
++                    ${!isSub ? `<button class="duplicate-asset-btn" data-id="${asset.id}" title="Duplicate" aria-label="Duplicate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>` : ''}
++                    <button class="edit-asset-btn" data-id="${asset.id}" title="Edit" aria-label="Edit">
+                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19.5 3 21l1.5-4L16.5 3.5z"/></svg>
+                     </button>
+-                    <button class="delete-asset-btn" data-id="${asset.id}" title="Delete">
++                    <button class="delete-asset-btn" data-id="${asset.id}" title="Delete" aria-label="Delete">
+                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+                     </button>
+                 </div>
+@@ -533,24 +536,27 @@ function renderAssetDetails(assetId, isSubAsset = false) {
+             // Copy to clipboard
+             navigator.clipboard.writeText(assetUrl).then(() => {
+                 // Show success toast using global toaster
+-                if (globalThis.toaster) {
+-                    globalThis.toaster.show('Asset link copied to clipboard!', 'success', false, 2000);
+-                } else {
+-                    // Fallback alert if toaster is not available
+-                    alert('Asset link copied to clipboard!');
+-                }
++                globalThis.toaster?.show('Asset link copied to clipboard!', 'success', false, 2000);
+             }).catch(err => {
+                 console.error('Failed to copy link to clipboard:', err);
+                 // Show error toast using global error handler
+                 if (globalThis.logError) {
+                     globalThis.logError('Failed to copy link to clipboard', err, false, 3000);
+                 } else {
+-                    // Fallback alert if error handler is not available
+-                    alert('Failed to copy link to clipboard. Please try again.');
++                    globalThis.toaster?.show('Failed to copy link to clipboard. Please try again.', 'error', false, 3000);
+                 }
+             });
+         });
+     }
++
++    const duplicateBtn = assetDetails.querySelector('.duplicate-asset-btn');
++    if (duplicateBtn) {
++        duplicateBtn.addEventListener('click', async () => {
++            if (typeof onDuplicateAsset === 'function') {
++                await onDuplicateAsset(asset);
++            }
++        });
++    }
+     
+     const editBtn = assetDetails.querySelector('.edit-asset-btn');
+     if (editBtn) {
+diff --git a/src/services/render/index.js b/src/services/render/index.js
+index fec9bf7..c7015c4 100644
+--- a/src/services/render/index.js
++++ b/src/services/render/index.js
+@@ -5,6 +5,7 @@
+     updateListState,
+     updateDashboardFilter,
+     updateSort,
++    clearWarrantyQuickFilter,
+     renderAssetList,
+     sortAssets,
+     
+@@ -33,6 +34,7 @@ import {
+     updateListState,
+     updateDashboardFilter,
+     updateSort,
++    clearWarrantyQuickFilter,
+     renderAssetList,
+     sortAssets
+ } from './listRenderer.js';
+@@ -62,6 +64,7 @@ export {
+     updateListState,
+     updateDashboardFilter,
+     updateSort,
++    clearWarrantyQuickFilter,
+     renderAssetList,
+     sortAssets,
+     
+diff --git a/src/services/render/listRenderer.js b/src/services/render/listRenderer.js
+index 524acdf..bcb2198 100644
+--- a/src/services/render/listRenderer.js
++++ b/src/services/render/listRenderer.js
+@@ -15,6 +15,7 @@ let assets = [];
+ let subAssets = [];
+ let selectedAssetId = null;
+ let dashboardFilter = null;
++let warrantyQuickFilter = null;
+ let currentSort = { field: null, direction: 'asc' };
+ let searchInput;
+ 
+@@ -77,6 +78,36 @@ function updateSort(newSort) {
+     currentSort = newSort;
+ }
+ 
++/**
++ * Clear the sidebar warranty quick filter
++ */
++function clearWarrantyQuickFilter() {
++    warrantyQuickFilter = null;
++}
++
++/**
++ * Return non-lifetime warranty days remaining for an asset
++ * @param {Object} asset
++ * @returns {number[]}
++ */
++function getAssetWarrantyDays(asset) {
++    const now = new Date();
++    const warranties = [
++        asset?.warranty,
++        asset?.secondaryWarranty
++    ].filter(w => w && !w.isLifetime && w.expirationDate);
++
++    const days = [];
++    warranties.forEach(w => {
++        const formatted = formatDate ? formatDate(w.expirationDate) : w.expirationDate;
++        const expDate = new Date(formatted);
++        if (!isNaN(expDate)) {
++            days.push((expDate - now) / (1000 * 60 * 60 * 24));
++        }
++    });
++    return days;
++}
++
+ /**
+  * Get the appropriate warranty dot type based on expiration date
+  * 
+@@ -133,6 +164,7 @@ function renderAssetList(searchQuery = '') {
+ 
+     if (assets.length === 0) {
+         assetList.innerHTML = '<div class="empty-state">No assets found</div>';
++        renderPortfolioSummary();
+         renderTagSummary();
+         return;
+     }
+@@ -291,6 +323,17 @@ function renderAssetList(searchQuery = '') {
+         }
+     }
+ 
++    // Apply sidebar warranty quick filter if active
++    if (warrantyQuickFilter === 'expiringSoon') {
++        filteredAssets = filteredAssets.filter(asset =>
++            getAssetWarrantyDays(asset).some(daysLeft => daysLeft >= 0 && daysLeft <= 30)
++        );
++    } else if (warrantyQuickFilter === 'expired') {
++        filteredAssets = filteredAssets.filter(asset =>
++            getAssetWarrantyDays(asset).some(daysLeft => daysLeft < 0)
++        );
++    }
++
+     // Apply sorting if a sort field is selected
+     if (currentSort.field) {
+         filteredAssets = sortAssets(filteredAssets, currentSort.field, currentSort.direction);
+@@ -393,13 +436,85 @@ function renderAssetList(searchQuery = '') {
+         assetList.appendChild(assetItem);
+     });
+ 
+-    // New in the Dopame port: refresh the tag overview after every list render.
++    // Refresh portfolio summary and tag overview after every list render.
++    renderPortfolioSummary();
+     renderTagSummary();
+ 
+     // Return whether any assets were found (for determining if we should render empty state)
+     return filteredAssets.length > 0;
+ }
+ 
++/**
++ * Render the portfolio summary & warranty alert bar in the sidebar.
++ */
++function renderPortfolioSummary() {
++    const container = document.getElementById('portfolioSummary');
++    if (!container) return;
++
++    const allAssets = Array.isArray(assets) ? assets : [];
++    const allSubAssets = Array.isArray(subAssets) ? subAssets : [];
++
++    const assetsValue = allAssets.reduce((sum, a) => {
++        const price = parseFloat(a.price) || 0;
++        const quantity = Number(a.quantity) || 1;
++        return sum + (price * quantity);
++    }, 0);
++    const subAssetsValue = allSubAssets.reduce((sum, sa) => {
++        const price = parseFloat(sa.purchasePrice ?? sa.price) || 0;
++        const quantity = Number(sa.quantity) || 1;
++        return sum + (price * quantity);
++    }, 0);
++    const totalValue = assetsValue + subAssetsValue;
++    const formattedValue = formatCurrency ? formatCurrency(totalValue) : `$${totalValue.toFixed(2)}`;
++
++    let expiringSoonCount = 0;
++    let expiredCount = 0;
++    allAssets.forEach(asset => {
++        const days = getAssetWarrantyDays(asset);
++        if (days.some(d => d >= 0 && d <= 30)) expiringSoonCount++;
++        if (days.some(d => d < 0)) expiredCount++;
++    });
++
++    container.innerHTML = '';
++
++    const stats = document.createElement('div');
++    stats.className = 'portfolio-summary-stats';
++    const countSpan = document.createElement('span');
++    countSpan.textContent = `Assets: ${allAssets.length}`;
++    const valueSpan = document.createElement('span');
++    valueSpan.textContent = `Value: ${formattedValue}`;
++    stats.appendChild(countSpan);
++    stats.appendChild(valueSpan);
++    container.appendChild(stats);
++
++    const chips = document.createElement('div');
++    chips.className = 'portfolio-summary-chips';
++
++    const expiringBtn = document.createElement('button');
++    expiringBtn.type = 'button';
++    expiringBtn.className = `portfolio-filter-chip${warrantyQuickFilter === 'expiringSoon' ? ' active' : ''}`;
++    expiringBtn.textContent = `Expiring Soon (${expiringSoonCount})`;
++    expiringBtn.setAttribute('aria-pressed', warrantyQuickFilter === 'expiringSoon' ? 'true' : 'false');
++    expiringBtn.addEventListener('click', () => {
++        warrantyQuickFilter = warrantyQuickFilter === 'expiringSoon' ? null : 'expiringSoon';
++        renderAssetList(searchInput ? searchInput.value : '');
++    });
++
++    const expiredBtn = document.createElement('button');
++    expiredBtn.type = 'button';
++    expiredBtn.className = `portfolio-filter-chip${warrantyQuickFilter === 'expired' ? ' active' : ''}`;
++    expiredBtn.textContent = `Expired (${expiredCount})`;
++    expiredBtn.setAttribute('aria-pressed', warrantyQuickFilter === 'expired' ? 'true' : 'false');
++    expiredBtn.addEventListener('click', () => {
++        warrantyQuickFilter = warrantyQuickFilter === 'expired' ? null : 'expired';
++        renderAssetList(searchInput ? searchInput.value : '');
++    });
++
++    chips.appendChild(expiringBtn);
++    chips.appendChild(expiredBtn);
++    container.appendChild(chips);
++}
++
+ /**
+  * Render the tag overview (tag name and asset count) under the asset list.
+  * Clicking a tag applies it as the current search.
+@@ -530,6 +645,7 @@ export {
+     updateListState,
+     updateDashboardFilter,
+     updateSort,
++    clearWarrantyQuickFilter,
+     renderAssetList,
+     sortAssets
+ };
+\ No newline at end of file
+diff --git a/src/services/render/previewRenderer.js b/src/services/render/previewRenderer.js
+index 1b037df..f974cbf 100644
+--- a/src/services/render/previewRenderer.js
++++ b/src/services/render/previewRenderer.js
+@@ -137,8 +137,12 @@ export function setupFilePreview(container, type, displayPath, originalPath, fil
+ 
+     const confirmMessage = `Are you sure you want to delete this ${type}?`;
+     
+-    const onDelete = () => {
+-        if (confirm(confirmMessage)) {
++    const onDelete = async () => {
++        const confirmed = await globalThis.showConfirmDialog(
++            confirmMessage,
++            { title: 'Delete File', confirmText: 'Confirm' }
++        );
++        if (confirmed) {
+             // Remove only this specific preview element
+             previewElement.remove();
+             if (modalManager && modalManager.filesToDelete) {
+@@ -185,8 +189,12 @@ export function setupExistingFilePreview(container, type, displayPath, originalP
+ 
+     // Create the delete handler that integrates with the modal manager's filesToDelete system
+     const confirmMessage = `Are you sure you want to delete this ${type}?`;
+-    const onDelete = () => {
+-        if (confirm(confirmMessage)) {
++    const onDelete = async () => {
++        const confirmed = await globalThis.showConfirmDialog(
++            confirmMessage,
++            { title: 'Delete File', confirmText: 'Confirm' }
++        );
++        if (confirmed) {
+             // Remove the preview element
+             previewElement.remove();
+             

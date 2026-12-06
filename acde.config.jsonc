@@ -29,12 +29,12 @@
       "upstream/package.json"
     ]
   },
-  // Callable by 总管. They cover asset/component creation, photo upload and
-  // search/tagging; the page handlers live in upstream/public/actions.js.
+  // Callable by 总管. They cover asset/component creation, duplication, photo/receipt
+  // upload, search/tagging, and CSV/JSON export; handlers live in upstream/public/actions.js.
   "actions": [
     {
       "name": "search_assets",
-      "description": "搜索资产。query 匹配名称、厂商、型号、序列号、描述和标签；tag 精确匹配一个标签。返回 { count, assets }，每项含 id、name、modelNumber、serialNumber、tags、photoPaths。",
+      "description": "搜索资产。query 匹配名称、厂商、型号、序列号、描述和标签；tag 精确匹配一个标签。返回 { count, assets }，每项含 id、name、modelNumber、serialNumber、tags、photoPaths、receiptPaths。",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -68,7 +68,10 @@
           "manufacturer": { "type": "string", "description": "厂商" },
           "modelNumber": { "type": "string", "description": "型号" },
           "serialNumber": { "type": "string", "description": "序列号" },
+          "purchaseDate": { "type": "string", "description": "购买日期 YYYY-MM-DD" },
           "price": { "type": "number", "description": "价格" },
+          "quantity": { "type": "number", "description": "数量" },
+          "link": { "type": "string", "description": "产品链接" },
           "description": { "type": "string", "description": "备注" },
           "tags": { "type": "array", "items": { "type": "string" }, "description": "标签列表" }
         },
@@ -119,6 +122,45 @@
         "required": ["assetId", "url"],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "attach_receipt",
+      "description": "从 http(s) 地址下载 PDF 或图片收据，存入应用并挂到资产上。返回 { assetId, path, fileInfo }。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "description": "资产 id" },
+          "url": { "type": "string", "description": "收据（PDF 或图片）的 http(s) 地址" },
+          "filename": { "type": "string", "description": "可选文件名" }
+        },
+        "required": ["assetId", "url"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "duplicate_asset",
+      "description": "基于现有资产快速复制出一个新资产（保留规格与标签，清空序列号与附件）。返回创建后的新资产对象。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "assetId": { "type": "string", "description": "源资产 id" },
+          "name": { "type": "string", "description": "可选，新资产名称（默认在原名后加 (Copy)）" }
+        },
+        "required": ["assetId"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "export_assets",
+      "description": "导出全部资产与组件，支持 json（默认）或 csv 格式。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": { "type": "string", "enum": ["json", "csv"], "description": "导出格式：json 或 csv" }
+        },
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": true, "toolRisk": "readOnly" }
     }
   ],
   // capabilities: the system features the app uses. "fs": true gives the app's private folder and the folders the user

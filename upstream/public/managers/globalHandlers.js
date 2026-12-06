@@ -16,6 +16,67 @@ export class GlobalHandlers {
     globalThis.logError = this.logError.bind(this);
     // Expose getApiBaseUrl globally to provide a centralized way to retrieve the base API URL.
     globalThis.getApiBaseUrl = this.getApiBaseUrl.bind(this);
+    // Expose in-page confirm dialog for Dopame OS (where native confirm() returns false).
+    globalThis.showConfirmDialog = this.showConfirmDialog.bind(this);
+  }
+
+  showConfirmDialog(message, options = {}) {
+    const dialog = document.getElementById('confirmDialog');
+    const titleEl = document.getElementById('confirmDialogTitle');
+    const messageEl = document.getElementById('confirmDialogMessage');
+    const cancelBtn = document.getElementById('confirmDialogCancel');
+    const okBtn = document.getElementById('confirmDialogOk');
+
+    if (!dialog || !titleEl || !messageEl || !cancelBtn || !okBtn) {
+      return Promise.resolve(false);
+    }
+
+    titleEl.textContent = options.title || 'Confirm Action';
+    messageEl.textContent = message || 'Are you sure?';
+    cancelBtn.textContent = options.cancelText || 'Cancel';
+    okBtn.textContent = options.confirmText || 'Confirm';
+
+    return new Promise((resolve) => {
+      let settled = false;
+
+      const cleanup = () => {
+        cancelBtn.removeEventListener('click', onCancel);
+        okBtn.removeEventListener('click', onConfirm);
+        dialog.removeEventListener('click', onBackdropClick);
+        document.removeEventListener('keydown', onKeyDown, true);
+      };
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        dialog.hidden = true;
+        dialog.style.display = 'none';
+        resolve(result);
+      };
+
+      const onCancel = () => finish(false);
+      const onConfirm = () => finish(true);
+      const onBackdropClick = (e) => {
+        if (e.target === dialog) finish(false);
+      };
+      const onKeyDown = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          finish(false);
+        }
+      };
+
+      cancelBtn.addEventListener('click', onCancel);
+      okBtn.addEventListener('click', onConfirm);
+      dialog.addEventListener('click', onBackdropClick);
+      document.addEventListener('keydown', onKeyDown, true);
+
+      dialog.hidden = false;
+      dialog.style.display = 'flex';
+      okBtn.focus();
+    });
   }
 
   async validateResponse(response) { // Validate the response from fetch requests

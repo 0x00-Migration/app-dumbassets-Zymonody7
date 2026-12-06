@@ -94,15 +94,16 @@
                     <div class="button-container">
                         <button id="addAssetBtn" class="action-button">Add Asset</button>
                         <button id="importAssetsBtn" class="action-button">Import Assets</button>
+                        <button id="exportCsvBtn" class="action-button" aria-label="Export CSV">Export CSV</button>
                     </div>
                     <div class="sort-container">
-                        <button id="sortNameBtn" class="sort-button" data-sort="name" data-direction="asc">
+                        <button id="sortNameBtn" class="sort-button" data-sort="name" data-direction="asc" aria-label="Sort by name">
                             <span>Ab</span>
                             <svg class="sort-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <path d="M18 15l-6-6-6 6"/>
                             </svg>
                         </button>
-                        <button id="sortWarrantyBtn" class="sort-button" data-sort="warranty" data-direction="asc">
+                        <button id="sortWarrantyBtn" class="sort-button" data-sort="warranty" data-direction="asc" aria-label="Sort by warranty expiration">
                             <svg class="calendar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
                                 <line x1="16" y1="2" x2="16" y2="6"/>
@@ -113,7 +114,7 @@
                                 <path d="M18 15l-6-6-6 6"/>
                             </svg>
                         </button>
-                        <button id="clearFiltersBtn" class="sort-button clear-filters" title="Clear all filters">
+                        <button id="clearFiltersBtn" class="sort-button clear-filters" title="Clear all filters" aria-label="Clear all filters">
                             <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round">
                                 <circle cx="12" cy="12" r="10" />
                                 <line x1="15" y1="9" x2="9" y2="15" />
@@ -121,6 +122,7 @@
                             </svg>
                         </button>
                     </div>
+                    <div id="portfolioSummary" class="portfolio-summary" aria-label="Portfolio summary"></div>
                     <div class="asset-list" id="assetList">
                         <!-- Assets will be listed here dynamically -->
                         <div class="empty-state">
@@ -865,6 +867,20 @@
     </main>
     <div class="dumbware-credit">
         Built by <a href="https://dumbware.io" target="_blank" rel="noopener noreferrer">DumbWare</a>
+    </div>
+    <div id="confirmDialog" class="modal confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirmDialogTitle" hidden>
+        <div class="modal-content confirm-dialog-content">
+            <div class="modal-header">
+                <h2 id="confirmDialogTitle" class="modal-title">Confirm Action</h2>
+            </div>
+            <div class="confirm-dialog-body">
+                <p id="confirmDialogMessage"></p>
+            </div>
+            <div class="form-actions confirm-dialog-actions">
+                <button type="button" id="confirmDialogCancel" class="cancel-btn">Cancel</button>
+                <button type="button" id="confirmDialogOk" class="delete-confirm-button">Confirm</button>
+            </div>
+        </div>
     </div>
     <div id="toast-container" class="toast-container"></div>
     <script src="pin-gate.js"></script>

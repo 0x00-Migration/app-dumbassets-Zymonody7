@@ -25,6 +25,7 @@ import {
     updateListState,
     updateDashboardFilter as updateListDashboardFilter,
     updateSort,
+    clearWarrantyQuickFilter,
     renderAssetList,
     sortAssets,
     // Import file preview renderer
@@ -56,6 +57,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Local function to update dashboard filter and keep modules in sync
     function updateDashboardFilter(filter) {
         dashboardFilter = filter || 'all';
+        if (!filter || filter === 'all') {
+            clearWarrantyQuickFilter();
+        }
         updateListDashboardFilter(filter);
     }
 
@@ -188,6 +192,7 @@ document.addEventListener('DOMContentLoaded', () => {
             openSubAssetModal: (subAsset = null, parentId = null, parentSubId = null) => modalManager.openSubAssetModal(subAsset, parentId, parentSubId),
             deleteAsset,
             deleteSubAsset,
+            onDuplicateAsset: duplicateAsset,
             createSubAssetElement,
             handleSidebarNav,
             renderSubAssets,
@@ -300,6 +305,24 @@ document.addEventListener('DOMContentLoaded', () => {
         addElementEventListeners();
         setupDragIcons();
         addShortcutEventListeners();
+
+        // Expose refresh hook for actions.js so Manager AI updates reflect in live UI
+        globalThis.__dumbassetsRefresh = async () => {
+            await refreshAllData();
+            if (selectedAssetId) {
+                const stillExists = assets.some(a => a.id === selectedAssetId);
+                if (stillExists) {
+                    renderAssetDetails(selectedAssetId, false);
+                } else {
+                    selectedAssetId = null;
+                    selectedSubAssetId = null;
+                    updateSelectedIds(null, null);
+                    dashboardManager?.renderDashboard(false);
+                }
+            } else {
+                dashboardManager?.renderDashboard(false);
+            }
+        };
 
         // Service Worker is not available on Dopame OS (no caching layer needed).
     }
@@ -579,7 +602,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function deleteAsset(assetId) {
-        if (!confirm('Are you sure you want to delete this asset? This will also delete all its components.')) {
+        const confirmed = await globalThis.showConfirmDialog(
+            'Are you sure you want to delete this asset? This will also delete all its components.',
+            { title: 'Delete Asset', confirmText: 'Confirm' }
+        );
+        if (!confirmed) {
             return;
         }
         
@@ -593,6 +620,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const responseValidation = await globalThis.validateResponse(response);
             if (responseValidation.errorMessage) throw new Error(responseValidation.errorMessage);
 
+            selectedAssetId = null;
+            selectedSubAssetId = null;
             updateSelectedIds(null, null);
             await refreshAllData();
             dashboardManager.renderDashboard();
@@ -602,8 +631,68 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    async function duplicateAsset(asset) {
+        if (!asset) return;
+        try {
+            const apiBaseUrl = globalThis.getApiBaseUrl();
+            const clonedAsset = {
+                name: `${asset.name} (Copy)`,
+                manufacturer: asset.manufacturer || '',
+                modelNumber: asset.modelNumber || '',
+                serialNumber: '',
+                purchaseDate: asset.purchaseDate || '',
+                price: asset.price ?? 0,
+                quantity: asset.quantity || 1,
+                warranty: asset.warranty ? { ...asset.warranty } : { scope: '', expirationDate: '', isLifetime: false },
+                ...(asset.secondaryWarranty ? { secondaryWarranty: { ...asset.secondaryWarranty } } : {}),
+                link: asset.link || '',
+                url: asset.url || '',
+                location: asset.location || '',
+                currency: asset.currency || '',
+                description: asset.description || '',
+                notes: asset.notes || '',
+                tags: Array.isArray(asset.tags) ? [...asset.tags] : [],
+                maintenanceEvents: Array.isArray(asset.maintenanceEvents)
+                    ? asset.maintenanceEvents.map(ev => ({ ...ev }))
+                    : [],
+                photoPath: null,
+                receiptPath: null,
+                manualPath: null,
+                photoPaths: [],
+                receiptPaths: [],
+                manualPaths: [],
+                photoInfo: [],
+                receiptInfo: [],
+                manualInfo: []
+            };
+
+            const response = await fetch(`${apiBaseUrl}/api/asset`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(clonedAsset),
+                credentials: 'include'
+            });
+            const responseValidation = await globalThis.validateResponse(response);
+            if (responseValidation.errorMessage) throw new Error(responseValidation.errorMessage);
+
+            const createdAsset = await response.json();
+            selectedAssetId = createdAsset.id;
+            selectedSubAssetId = null;
+            await refreshAllData();
+            updateSelectedIds(createdAsset.id, null);
+            renderAssetDetails(createdAsset.id, false);
+            globalThis.toaster.show('Asset duplicated successfully!');
+        } catch (error) {
+            globalThis.logError('Error duplicating asset:', error.message);
+        }
+    }
+
     async function deleteSubAsset(subAssetId) {
-        if (!confirm('Are you sure you want to delete this component? This will also delete any sub-components.')) {
+        const confirmed = await globalThis.showConfirmDialog(
+            'Are you sure you want to delete this component? This will also delete any sub-components.',
+            { title: 'Delete Component', confirmText: 'Confirm' }
+        );
+        if (!confirmed) {
             return;
         }
         
@@ -1493,6 +1582,38 @@ document.addEventListener('DOMContentLoaded', () => {
         if (addAssetBtn) {
             addAssetBtn.addEventListener('click', () => {
                 modalManager.openAssetModal();
+            });
+        }
+        // Set up export CSV button
+        const exportCsvBtn = document.getElementById('exportCsvBtn');
+        if (exportCsvBtn) {
+            exportCsvBtn.addEventListener('click', async () => {
+                setButtonLoading(exportCsvBtn, true);
+                try {
+                    const apiBaseUrl = globalThis.getApiBaseUrl();
+                    const response = await fetch(`${apiBaseUrl}/api/export/csv`, {
+                        credentials: 'include'
+                    });
+                    const responseValidation = await globalThis.validateResponse(response);
+                    if (responseValidation.errorMessage) throw new Error(responseValidation.errorMessage);
+
+                    const csvText = await response.text();
+                    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const link = document.createElement('a');
+                    link.href = url;
+                    link.download = 'dumbassets-export.csv';
+                    link.style.display = 'none';
+                    document.body.appendChild(link);
+                    link.click();
+                    document.body.removeChild(link);
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    globalThis.toaster?.show('Assets exported to CSV!');
+                } catch (error) {
+                    globalThis.logError('Failed to export CSV:', error.message);
+                } finally {
+                    setButtonLoading(exportCsvBtn, false);
+                }
             });
         }
         // Set up sort buttons   

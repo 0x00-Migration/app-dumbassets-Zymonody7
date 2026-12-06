@@ -15,6 +15,7 @@ let assets = [];
 let subAssets = [];
 let selectedAssetId = null;
 let dashboardFilter = null;
+let warrantyQuickFilter = null;
 let currentSort = { field: null, direction: 'asc' };
 let searchInput;
 
@@ -78,6 +79,36 @@ function updateSort(newSort) {
 }
 
 /**
+ * Clear the sidebar warranty quick filter
+ */
+function clearWarrantyQuickFilter() {
+    warrantyQuickFilter = null;
+}
+
+/**
+ * Return non-lifetime warranty days remaining for an asset
+ * @param {Object} asset
+ * @returns {number[]}
+ */
+function getAssetWarrantyDays(asset) {
+    const now = new Date();
+    const warranties = [
+        asset?.warranty,
+        asset?.secondaryWarranty
+    ].filter(w => w && !w.isLifetime && w.expirationDate);
+
+    const days = [];
+    warranties.forEach(w => {
+        const formatted = formatDate ? formatDate(w.expirationDate) : w.expirationDate;
+        const expDate = new Date(formatted);
+        if (!isNaN(expDate)) {
+            days.push((expDate - now) / (1000 * 60 * 60 * 24));
+        }
+    });
+    return days;
+}
+
+/**
  * Get the appropriate warranty dot type based on expiration date
  * 
  * @param {Object} asset Asset to check for warranty
@@ -133,6 +164,7 @@ function renderAssetList(searchQuery = '') {
 
     if (assets.length === 0) {
         assetList.innerHTML = '<div class="empty-state">No assets found</div>';
+        renderPortfolioSummary();
         renderTagSummary();
         return;
     }
@@ -291,6 +323,17 @@ function renderAssetList(searchQuery = '') {
         }
     }
 
+    // Apply sidebar warranty quick filter if active
+    if (warrantyQuickFilter === 'expiringSoon') {
+        filteredAssets = filteredAssets.filter(asset =>
+            getAssetWarrantyDays(asset).some(daysLeft => daysLeft >= 0 && daysLeft <= 30)
+        );
+    } else if (warrantyQuickFilter === 'expired') {
+        filteredAssets = filteredAssets.filter(asset =>
+            getAssetWarrantyDays(asset).some(daysLeft => daysLeft < 0)
+        );
+    }
+
     // Apply sorting if a sort field is selected
     if (currentSort.field) {
         filteredAssets = sortAssets(filteredAssets, currentSort.field, currentSort.direction);
@@ -393,11 +436,83 @@ function renderAssetList(searchQuery = '') {
         assetList.appendChild(assetItem);
     });
 
-    // New in the Dopame port: refresh the tag overview after every list render.
+    // Refresh portfolio summary and tag overview after every list render.
+    renderPortfolioSummary();
     renderTagSummary();
 
     // Return whether any assets were found (for determining if we should render empty state)
     return filteredAssets.length > 0;
+}
+
+/**
+ * Render the portfolio summary & warranty alert bar in the sidebar.
+ */
+function renderPortfolioSummary() {
+    const container = document.getElementById('portfolioSummary');
+    if (!container) return;
+
+    const allAssets = Array.isArray(assets) ? assets : [];
+    const allSubAssets = Array.isArray(subAssets) ? subAssets : [];
+
+    const assetsValue = allAssets.reduce((sum, a) => {
+        const price = parseFloat(a.price) || 0;
+        const quantity = Number(a.quantity) || 1;
+        return sum + (price * quantity);
+    }, 0);
+    const subAssetsValue = allSubAssets.reduce((sum, sa) => {
+        const price = parseFloat(sa.purchasePrice ?? sa.price) || 0;
+        const quantity = Number(sa.quantity) || 1;
+        return sum + (price * quantity);
+    }, 0);
+    const totalValue = assetsValue + subAssetsValue;
+    const formattedValue = formatCurrency ? formatCurrency(totalValue) : `$${totalValue.toFixed(2)}`;
+
+    let expiringSoonCount = 0;
+    let expiredCount = 0;
+    allAssets.forEach(asset => {
+        const days = getAssetWarrantyDays(asset);
+        if (days.some(d => d >= 0 && d <= 30)) expiringSoonCount++;
+        if (days.some(d => d < 0)) expiredCount++;
+    });
+
+    container.innerHTML = '';
+
+    const stats = document.createElement('div');
+    stats.className = 'portfolio-summary-stats';
+    const countSpan = document.createElement('span');
+    countSpan.textContent = `Assets: ${allAssets.length}`;
+    const valueSpan = document.createElement('span');
+    valueSpan.textContent = `Value: ${formattedValue}`;
+    stats.appendChild(countSpan);
+    stats.appendChild(valueSpan);
+    container.appendChild(stats);
+
+    const chips = document.createElement('div');
+    chips.className = 'portfolio-summary-chips';
+
+    const expiringBtn = document.createElement('button');
+    expiringBtn.type = 'button';
+    expiringBtn.className = `portfolio-filter-chip${warrantyQuickFilter === 'expiringSoon' ? ' active' : ''}`;
+    expiringBtn.textContent = `Expiring Soon (${expiringSoonCount})`;
+    expiringBtn.setAttribute('aria-pressed', warrantyQuickFilter === 'expiringSoon' ? 'true' : 'false');
+    expiringBtn.addEventListener('click', () => {
+        warrantyQuickFilter = warrantyQuickFilter === 'expiringSoon' ? null : 'expiringSoon';
+        renderAssetList(searchInput ? searchInput.value : '');
+    });
+
+    const expiredBtn = document.createElement('button');
+    expiredBtn.type = 'button';
+    expiredBtn.className = `portfolio-filter-chip${warrantyQuickFilter === 'expired' ? ' active' : ''}`;
+    expiredBtn.textContent = `Expired (${expiredCount})`;
+    expiredBtn.setAttribute('aria-pressed', warrantyQuickFilter === 'expired' ? 'true' : 'false');
+    expiredBtn.addEventListener('click', () => {
+        warrantyQuickFilter = warrantyQuickFilter === 'expired' ? null : 'expired';
+        renderAssetList(searchInput ? searchInput.value : '');
+    });
+
+    chips.appendChild(expiringBtn);
+    chips.appendChild(expiredBtn);
+    container.appendChild(chips);
 }
 
 /**
@@ -530,6 +645,7 @@ export {
     updateListState,
     updateDashboardFilter,
     updateSort,
+    clearWarrantyQuickFilter,
     renderAssetList,
     sortAssets
 };
